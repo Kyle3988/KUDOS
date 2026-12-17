@@ -1,0 +1,1 @@
+"""LLM access layer: OpenAI-compatible streaming client, events, and tools."""

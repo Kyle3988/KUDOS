@@ -1,0 +1,210 @@
+"""Chat engine: builds context, runs the tool-aware turn loop, summarizes memory.
+
+The engine is UI-free. It receives a user message and an async event callback,
+and drives the LLM client until the assistant's turn is complete (possibly
+through several tool-call rounds). Interrupting the turn truncates the session
+back to its pre-turn state.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+from kudos.core.session import ChatSession, MemoryEntry, Message, ToolCall
+from kudos.llm.client import OpenAICompatibleClient
+from kudos.llm.events import (
+    ContentDelta,
+    MemorySaved,
+    ReasoningDelta,
+    ToolActivity,
+    ToolCallDelta,
+    TurnDone,
+)
+from kudos.llm.tools import TOOL_NOTE_CHARACTER, TOOL_SAVE_MEMORY, execute_tool, tool_schemas
+
+EngineEvent = ReasoningDelta | ContentDelta | ToolActivity | MemorySaved | TurnDone
+EventCallback = Callable[[EngineEvent], Awaitable[None]]
+
+# Approximate token budget before old messages get summarized away.
+TOKEN_THRESHOLD = 3000
+# How many recent messages are always kept verbatim.
+RECENT_MESSAGE_COUNT = 12
+# Max sentences the summarizer may use per memory entry.
+SUMMARY_SENTENCE_LIMIT = 3
+# How many old messages are folded into one memory per pass.
+SUMMARY_CHUNK_SIZE = 6
+# Safety bound on consecutive tool-call rounds within one turn.
+MAX_TOOL_ROUNDS = 4
+
+SUMMARY_INSTRUCTION = """Compress the older conversation below into durable long-term memory.
+Keep only facts, preferences, decisions, relationships, and important story state.
+Use no more than {limit} concise sentences. Do not add facts.
+Output only the memory summary.
+
+Conversation:
+{transcript}"""
+
+
+class ChatEngine:
+    """Owns one chat session and turns user input into assistant replies."""
+
+    def __init__(self, client: OpenAICompatibleClient, session: ChatSession):
+        self.client = client
+        self.session = session
+
+    async def send(self, user_input: str, on_event: EventCallback) -> str:
+        """Run one full turn; returns the assistant's final reply."""
+        resume_index = len(self.session.messages)
+        self.session.messages.append(Message("user", user_input))
+        try:
+            await self._maybe_summarize(on_event)
+            return await self._tool_loop(on_event)
+        except asyncio.CancelledError:
+            del self.session.messages[resume_index:]
+            self.session.touch()
+            raise
+
+    # -- turn loop ---------------------------------------------------------
+
+    async def _tool_loop(self, on_event: EventCallback) -> str:
+        for _round in range(MAX_TOOL_ROUNDS):
+            messages = self._build_messages()
+            content_parts: list[str] = []
+            reasoning_parts: list[str] = []
+            pending: dict[int, dict[str, Any]] = {}
+
+            async for event in self.client.stream(messages, tools=tool_schemas()):
+                if isinstance(event, ReasoningDelta):
+                    reasoning_parts.append(event.text)
+                    await on_event(event)
+                elif isinstance(event, ContentDelta):
+                    content_parts.append(event.text)
+                    await on_event(event)
+                elif isinstance(event, ToolCallDelta):
+                    slot = pending.setdefault(
+                        event.index, {"id": "", "name": "", "arguments": ""}
+                    )
+                    if event.call_id:
+                        slot["id"] = event.call_id
+                    if event.name:
+                        slot["name"] = event.name
+                    slot["arguments"] += event.arguments
+
+            reply = "".join(content_parts).strip()
+            if not pending:
+                self.session.messages.append(Message("assistant", reply))
+                self.session.touch()
+                await on_event(TurnDone(reply))
+                return reply
+
+            calls = [
+                ToolCall(
+                    id=slot["id"] or f"call_{index}",
+                    name=slot["name"],
+                    arguments=slot["arguments"],
+                )
+                for index, slot in sorted(pending.items())
+                if slot["name"]
+            ]
+            self.session.messages.append(Message("assistant", reply, tool_calls=calls))
+            for call in calls:
+                await self._run_tool(call, on_event)
+        # Exhausted tool rounds; ask once more without tools so the turn ends.
+        messages = self._build_messages()
+        reply = (await self.client.complete(messages)).strip()
+        self.session.messages.append(Message("assistant", reply))
+        self.session.touch()
+        await on_event(TurnDone(reply))
+        return reply
+
+    async def _run_tool(self, call: ToolCall, on_event: EventCallback) -> None:
+        result = execute_tool(call.name, call.arguments)
+        if result.ok and call.name == TOOL_NOTE_CHARACTER:
+            self.session.add_character_note(str(result.data.get("note", "")))
+        elif result.ok and call.name == TOOL_SAVE_MEMORY:
+            content = str(result.data.get("content", ""))
+            if content and all(m.content != content for m in self.session.memories):
+                self.session.memories.append(MemoryEntry(content))
+                await on_event(MemorySaved(content))
+        detail = result.message if result.ok else f"{result.message} — {call.name}"
+        await on_event(ToolActivity(name=call.name, detail=detail))
+        self.session.messages.append(
+            Message(
+                "tool",
+                result.message if result.ok else f"Error: {result.message}",
+                tool_call_id=call.id,
+            )
+        )
+
+    # -- context building ----------------------------------------------------
+
+    def _build_messages(self) -> list[dict[str, Any]]:
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": self._system_prompt()}
+        ]
+        history = self.session.messages
+        if self._estimate_tokens(history) > TOKEN_THRESHOLD:
+            history = history[-RECENT_MESSAGE_COUNT:]
+            history = self._trim_to_user_boundary(history)
+        messages.extend(message.to_api_message() for message in history)
+        return messages
+
+    def _system_prompt(self) -> str:
+        parts = [self.session.system_prompt.strip() or "You are a helpful AI companion."]
+        if self.session.character_notes:
+            notes = "\n".join(f"- {note}" for note in self.session.character_notes)
+            parts.append(
+                "Character notes (durable facts about the character(s) you play):\n" + notes
+            )
+        if self.session.memories:
+            memories = "\n".join(f"- {memory.content}" for memory in self.session.memories)
+            parts.append("Long-term memories:\n" + memories)
+        return "\n\n".join(parts)
+
+    @staticmethod
+    def _trim_to_user_boundary(history: list[Message]) -> list[Message]:
+        """Never start context with an orphaned tool result or tool-call message."""
+        while history and (
+            history[0].role == "tool"
+            or (history[0].role == "assistant" and history[0].tool_calls)
+        ):
+            history = history[1:]
+        return history
+
+    # -- auto-summarization --------------------------------------------------
+
+    async def _maybe_summarize(self, on_event: EventCallback) -> None:
+        history = self.session.messages
+        if self._estimate_tokens(history) <= TOKEN_THRESHOLD:
+            return
+        covered = {
+            index for memory in self.session.memories for index in memory.source_indices
+        }
+        cutoff = max(0, len(history) - RECENT_MESSAGE_COUNT)
+        sources = [index for index in range(cutoff) if index not in covered]
+        if not sources:
+            return
+        chunk = sources[:SUMMARY_CHUNK_SIZE]
+        transcript = "\n".join(
+            f"{history[index].role}: {history[index].content}" for index in chunk
+        )
+        instruction = SUMMARY_INSTRUCTION.format(
+            limit=SUMMARY_SENTENCE_LIMIT, transcript=transcript
+        )
+        try:
+            summary = (
+                await self.client.complete([{"role": "system", "content": instruction}])
+            ).strip()
+        except Exception:
+            # Summarization is best-effort; a failure must not break the turn.
+            return
+        if not summary or any(memory.content == summary for memory in self.session.memories):
+            return
+        self.session.memories.append(MemoryEntry(summary, source_indices=chunk))
+        await on_event(MemorySaved(summary))
+
+    @staticmethod
+    def _estimate_tokens(messages: list[Message]) -> int:
+        return sum(max(1, len(message.content.split()) * 4 // 3) for message in messages)

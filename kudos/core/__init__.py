@@ -1,0 +1,1 @@
+"""Core domain: session model, chat storage, presets, and the chat engine."""
