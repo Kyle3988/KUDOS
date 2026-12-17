@@ -64,6 +64,34 @@ async def test_setup_screen_preset_flow(app):
         assert isinstance(app.screen, MenuScreen)
 
 
+async def test_start_chat_switches_screen(app):
+    """Regression: Start chat must REPLACE SetupScreen with ChatScreen.
+
+    push_screen + pop_screen in the same frame pops the ChatScreen that was
+    just pushed (pop targets the stack top), leaving SetupScreen active and
+    tearing down ChatScreen's Header mid-mount (NoMatches / crash).
+    """
+    from textual.widgets import Input
+
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        # Make the form valid regardless of the real settings.json.
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:11434/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        # SetupScreen must be gone and ChatScreen must sit directly above
+        # MenuScreen, so ChatScreen's Back button lands on the menu.
+        # (The bare 'Screen' at the bottom is Textual's default app screen.)
+        stack_names = [type(s).__name__ for s in app.screen_stack]
+        assert "SetupScreen" not in stack_names
+        assert stack_names[-2:] == ["MenuScreen", "ChatScreen"]
+        await pilot.click("#back-menu")
+        assert await wait_until(lambda: isinstance(app.screen, MenuScreen), pilot)
+        assert "ChatScreen" not in [type(s).__name__ for s in app.screen_stack]
+
+
 async def test_chat_send_streams_reply(app):
     session = ChatSession(title="Tea chat", system_prompt="You are Kudos.")
     client = FakeClient()
