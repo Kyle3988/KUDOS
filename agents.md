@@ -22,16 +22,22 @@ project which lives in `../KUNO`. **Never modify `../KUNO`** — it is a referen
 
 ## Versioning workflow (required)
 
-Versions follow SemVer: `vMAJOR.MINOR.PATCH`, stored in `kudos/__init__.py`
-(`__version__`) and as a git tag on release.
+Versions follow the `vMAJOR.MINOR.PATCH` scheme:
+
+- **MAJOR** — major release / milestone
+- **MINOR** — feature or breaking change
+- **PATCH** — non-breaking change or bug fix
+
+Stored in `kudos/__init__.py` (`__version__`) and as a git tag on release.
 
 For every meaningful change:
 
 1. Create a plan file: `meta/plans/YYYY-MM-DD_vX.Y.Z-slug.md` (date = day of the
    change). Content: why, decisions, scope, acceptance criteria.
 2. Update `meta/CHANGELOG.md` with an entry for the version, linking the plan.
-3. Bump `__version__` in `kudos/__init__.py` (MINOR for features, PATCH for fixes,
-   MAJOR for breaking changes).
+3. Bump `__version__` in `kudos/__init__.py` per the scheme above (feature or
+   breaking change → MINOR, non-breaking change/bug fix → PATCH, major release →
+   MAJOR).
 4. Commit with a message referencing the version, e.g. `v0.1.1: fix SSE keep-alive handling`.
 5. Tag the release commit: `git tag v0.1.1`.
 
