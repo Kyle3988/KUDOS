@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from kudos.core.engine import ChatEngine
-from kudos.core.session import ChatSession
+from kudos.core.session import ChatSession, Message
 from kudos.llm.events import ContentDelta, ReasoningDelta, ToolCallDelta
 from kudos.ui.app import KudosApp
 from kudos.ui.screens.chat_screen import ChatScreen
@@ -43,6 +43,81 @@ async def test_menu_renders(app):
         assert app.screen.query_one("#new-chat") is not None
         assert app.screen.query_one("#chat-table") is not None
         await pilot.press("tab")  # app should stay alive and responsive
+
+
+async def test_delete_last_chat_no_crash(app):
+    """Regression: deleting the last saved chat crashed with CellDoesNotExist.
+
+    After refresh_table() empties the DataTable, _selected_chat_id() queried a
+    cell at the cursor coordinate that no longer existed. The guard returns
+    None for an empty table, so Continue/Delete disable cleanly instead.
+    """
+    from textual.widgets import Button, DataTable
+
+    async with app.run_test() as pilot:
+        chat = ChatSession(
+            title="Last chat",
+            system_prompt="You are Kudos.",
+            messages=[Message("user", "Hi"), Message("assistant", "Hello!")],
+        )
+        app.storage.save(chat)
+        app.screen.refresh_table()
+        await pilot.pause()
+
+        table = app.screen.query_one("#chat-table", DataTable)
+        assert table.row_count == 1
+        assert not app.screen.query_one("#delete-chat", Button).disabled
+
+        await pilot.click("#delete-chat")
+        await pilot.pause()
+
+        # The chat file is gone and the app stays alive.
+        assert app.storage.list_chats() == []
+        assert app.storage.find_path(chat.chat_id) is None
+        assert table.row_count == 0
+        # Both saved-chat actions are disabled on an empty table.
+        assert app.screen.query_one("#continue-chat", Button).disabled
+        assert app.screen.query_one("#delete-chat", Button).disabled
+        # Menu is still responsive.
+        await pilot.press("tab")
+
+
+async def test_delete_one_of_several_chats(app):
+    """Deleting one of several chats keeps the rest listed and buttons sane."""
+    from textual.widgets import Button, DataTable
+
+    async with app.run_test() as pilot:
+        first = ChatSession(
+            title="Alpha", system_prompt="You are Kudos.", messages=[Message("user", "Hi")]
+        )
+        second = ChatSession(
+            title="Beta", system_prompt="You are Kudos.", messages=[Message("user", "Hi")]
+        )
+        app.storage.save(first)
+        app.storage.save(second)
+        app.screen.refresh_table()
+        await pilot.pause()
+
+        table = app.screen.query_one("#chat-table", DataTable)
+        assert table.row_count == 2
+        table.move_cursor(row=1)
+        await pilot.pause()
+        deleted_id = app.screen._selected_chat_id()
+        assert deleted_id is not None
+        survivor_id = (
+            second.chat_id if deleted_id == first.chat_id else first.chat_id
+        )
+
+        await pilot.click("#delete-chat")
+        await pilot.pause()
+
+        assert app.storage.find_path(deleted_id) is None
+        assert app.storage.load(survivor_id).chat_id == survivor_id
+        assert table.row_count == 1
+        # The remaining row is selectable, so the buttons stay enabled.
+        assert not app.screen.query_one("#continue-chat", Button).disabled
+        assert not app.screen.query_one("#delete-chat", Button).disabled
+        await pilot.press("tab")
 
 
 async def test_setup_screen_preset_flow(app):

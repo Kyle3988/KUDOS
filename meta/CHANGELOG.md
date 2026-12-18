@@ -3,6 +3,21 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v0.1.2 — 2026-12-18
+
+Bug fix release.
+
+- Fixed crash when deleting a saved chat from the main menu: after the
+  saved-chats table was cleared and repopulated, `_selected_chat_id()` called
+  `DataTable.coordinate_to_cell_key()` on a cursor coordinate with no cell
+  (`CellDoesNotExist`), most visibly when deleting the last remaining chat.
+  The method now guards for an empty table / invalid cursor coordinate and
+  returns `None`, so **Continue** / **Delete** disable cleanly. The deletion
+  itself always succeeded on disk; this was a display-state bug.
+- Added headless regression tests for deleting the last chat and for deleting
+  one of several chats.
+- Plan: [meta/plans/2026-12-17_v0.1.2-delete-chat-empty-table-crash.md](plans/2026-12-17_v0.1.2-delete-chat-empty-table-crash.md)
+
 ## v0.1.1 — 2026-12-17
 
 Bug fix release.

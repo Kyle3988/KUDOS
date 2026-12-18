@@ -124,6 +124,11 @@ class MenuScreen(Screen):
 
     def _selected_chat_id(self) -> str | None:
         table = self.query_one("#chat-table", DataTable)
+        # An empty table (e.g. after deleting the last chat) has no cell at
+        # the cursor coordinate; coordinate_to_cell_key would raise
+        # CellDoesNotExist. Guard before querying the cell key.
+        if table.row_count == 0 or not table.is_valid_coordinate(table.cursor_coordinate):
+            return None
         key = table.coordinate_to_cell_key(table.cursor_coordinate)
         if key is None or key.row_key is None:
             return None
