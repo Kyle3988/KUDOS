@@ -1,6 +1,14 @@
 import json
 
-from kudos.config import DEFAULT_ENDPOINT, DEFAULT_MODEL, Settings, load_settings, save_settings
+from kudos.config import (
+    CUSTOM_PROMPT,
+    DEFAULT_ENDPOINT,
+    DEFAULT_MODEL,
+    DEFAULT_PROMPT,
+    Settings,
+    load_settings,
+    save_settings,
+)
 
 
 def test_defaults():
@@ -8,7 +16,9 @@ def test_defaults():
     assert settings.endpoint == DEFAULT_ENDPOINT
     assert settings.model == DEFAULT_MODEL
     assert settings.api_key == ""
-    assert settings.system_prompt == ""
+    assert settings.default_prompt == DEFAULT_PROMPT
+    assert settings.default_prompt == "Kudos default"
+    assert settings.default_prompt_text == ""
 
 
 def test_roundtrip(tmp_path):
@@ -17,7 +27,8 @@ def test_roundtrip(tmp_path):
         endpoint="http://example:1234/v1/",
         model="qwen3:8b",
         api_key="secret",
-        system_prompt="You are a test.",
+        default_prompt=CUSTOM_PROMPT,
+        default_prompt_text="You are a test.",
     )
     save_settings(settings, path)
     loaded = load_settings(path)
@@ -48,6 +59,31 @@ def test_partial_dict_uses_defaults():
     settings = Settings.from_dict({"model": "llama3.1:8b"})
     assert settings.model == "llama3.1:8b"
     assert settings.endpoint == DEFAULT_ENDPOINT
+
+
+def test_legacy_system_prompt_migrates_to_custom_text():
+    """v0.1.x persisted free text in system_prompt; migrate it once."""
+    settings = Settings.from_dict(
+        {"system_prompt": "Old default.", "endpoint": "http://x/v1"}
+    )
+    assert settings.default_prompt == CUSTOM_PROMPT
+    assert settings.default_prompt_text == "Old default."
+    assert settings.endpoint == "http://x/v1"
+
+
+def test_empty_legacy_system_prompt_falls_back_to_kudos_default():
+    settings = Settings.from_dict({"system_prompt": "", "model": "llama3"})
+    assert settings.default_prompt == DEFAULT_PROMPT
+    assert settings.default_prompt_text == ""
+    assert settings.model == "llama3"
+
+
+def test_explicit_default_prompt_wins_over_legacy_field():
+    settings = Settings.from_dict(
+        {"default_prompt": "Potato Consultant", "system_prompt": "Ignored."}
+    )
+    assert settings.default_prompt == "Potato Consultant"
+    assert settings.default_prompt_text == ""
 
 
 def test_normalized_endpoint_strips_trailing_slash():

@@ -121,22 +121,136 @@ async def test_delete_one_of_several_chats(app):
 
 
 async def test_setup_screen_preset_flow(app):
+    from kudos.config import Settings
+
+    # Out-of-the-box settings (independent of any real settings.json).
+    app.settings = Settings()
     async with app.run_test() as pilot:
         await pilot.click("#new-chat")
         assert isinstance(app.screen, SetupScreen)
-        # The first bundled preset is preselected and its text loaded.
-        prompt = app.screen.query_one("#prompt-area")
-        assert prompt.text.strip()
-        # Switching presets replaces the prompt text.
         from textual.widgets import Select
 
+        # v0.2.0: new chats default to the "Kudos default" preset (not the
+        # alphabetical-first "Dungeon Master"), and its text is loaded.
         select = app.screen.query_one("#preset-select", Select)
+        prompt = app.screen.query_one("#prompt-area")
+        assert select.value == "Kudos default"
+        assert "Your name is Kudos" in prompt.text
+        # Switching presets replaces the prompt text.
         select.value = "Potato Consultant"
         await pilot.pause()
         assert "potatoes" in prompt.text.lower()
         # Back returns to the menu.
         await pilot.click("#back-btn")
         assert isinstance(app.screen, MenuScreen)
+
+
+async def test_setup_honors_configured_default_prompt(app):
+    """The settings default_prompt decides Setup's initial selection."""
+    from kudos.config import Settings
+    from textual.widgets import Select
+
+    app.settings = Settings(default_prompt="Dungeon Master")
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        select = app.screen.query_one("#preset-select", Select)
+        assert select.value == "Dungeon Master"
+        assert "dungeon" in app.screen.query_one("#prompt-area").text.lower()
+
+
+async def test_setup_saved_prompt_appears_in_dropdown(app, tmp_path, monkeypatch):
+    """Saved prompts from prompts/ are listed between bundled and Custom."""
+    from kudos.core import prompts as prompts_module
+    from kudos.core.prompts import save_prompt
+    from textual.widgets import Select
+
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", tmp_path / "prompts")
+    save_prompt("Tea Expert", "You are a master of tea. steep precisely.")
+
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        select = app.screen.query_one("#preset-select", Select)
+        values = [value for _, value in select._options if value is not Select.NULL]
+        # Bundled first, then saved, then Custom last.
+        assert values.index("Kudos default") < values.index("Tea Expert")
+        assert values[-1] == "Custom"
+        # Selecting a saved prompt loads its text.
+        select.value = "Tea Expert"
+        await pilot.pause()
+        assert "master of tea" in app.screen.query_one("#prompt-area").text
+
+
+async def test_setup_save_as_preset_flow(app, tmp_path, monkeypatch):
+    """"Save as preset…" writes Name.md and refreshes the dropdown."""
+    from kudos.core import prompts as prompts_module
+    from kudos.core.prompts import list_prompts
+    from textual.widgets import Input, Select, TextArea
+
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", tmp_path / "prompts")
+
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        # Edit the prompt text, then save it under a new name.
+        app.screen.query_one("#prompt-area", TextArea).load_text("You are a starship AI.")
+        await pilot.click("#save-prompt-btn")
+        await pilot.pause()
+        assert await wait_until(
+            lambda: type(app.screen).__name__ == "SavePromptDialog", pilot
+        )
+        app.screen.query_one("#prompt-name", Input).value = "Starship AI"
+        await pilot.click("#save-prompt-save")
+        assert await wait_until(lambda: isinstance(app.screen, SetupScreen), pilot)
+
+        saved = list_prompts()
+        assert [p.name for p in saved] == ["Starship AI"]
+        assert (tmp_path / "prompts" / "Starship AI.md").read_text().strip() == (
+            "You are a starship AI."
+        )
+        # The dropdown now offers the saved prompt and it is selected.
+        select = app.screen.query_one("#preset-select", Select)
+        values = [value for _, value in select._options if value is not Select.NULL]
+        assert "Starship AI" in values
+        assert select.value == "Starship AI"
+
+
+async def test_setup_save_as_preset_cancel_writes_nothing(app, tmp_path, monkeypatch):
+    from kudos.core import prompts as prompts_module
+    from kudos.core.prompts import list_prompts
+    from textual.widgets import Input
+
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", tmp_path / "prompts")
+
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        await pilot.click("#save-prompt-btn")
+        assert await wait_until(
+            lambda: type(app.screen).__name__ == "SavePromptDialog", pilot
+        )
+        app.screen.query_one("#prompt-name", Input).value = "Nope"
+        await pilot.click("#save-prompt-cancel")
+        assert await wait_until(lambda: isinstance(app.screen, SetupScreen), pilot)
+        assert list_prompts() == []
+
+
+async def test_start_chat_uses_selected_preset(app):
+    """Starting a chat stamps the session with the chosen preset name."""
+    from textual.widgets import Input, Select
+
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:11434/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        app.screen.query_one("#preset-select", Select).value = "Spaceship AI"
+        await pilot.pause()
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        assert app.screen.session.preset_name == "Spaceship AI"
+        assert "wayward comet" in app.screen.session.system_prompt.lower()
 
 
 async def test_start_chat_switches_screen(app):
@@ -292,3 +406,69 @@ async def test_tool_activity_shown_in_transcript(app):
             for w in app.screen.query("#chat-container Markdown")
         ]
         assert any("note_character" in t for t in system_texts)
+
+
+async def test_settings_prompt_dropdown_options_and_visibility(app, tmp_path, monkeypatch):
+    """Settings offers bundled + saved prompts + Custom (free text)."""
+    from kudos.config import CUSTOM_PROMPT, Settings
+    from kudos.core import prompts as prompts_module
+    from kudos.core.prompts import save_prompt
+    from kudos.ui.screens.settings_screen import SettingsScreen
+    from textual.widgets import Select, TextArea
+
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", tmp_path / "prompts")
+    save_prompt("Tea Expert", "You are a master of tea.")
+    app.settings = Settings(default_prompt=CUSTOM_PROMPT, default_prompt_text="Free text.")
+
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        select = app.screen.query_one("#default-prompt-select", Select)
+        options = {
+            label: value for label, value in select._options if value is not Select.NULL
+        }
+        # Bundled presets and the saved prompt are options; Custom maps to the
+        # sentinel value used by settings.json.
+        assert "Kudos default" in options
+        assert options["Tea Expert"] == "Tea Expert"
+        assert options["Custom (free text)"] == CUSTOM_PROMPT
+        # The saved custom text is shown while Custom is selected…
+        assert select.value == CUSTOM_PROMPT
+        prompt_area = app.screen.query_one("#settings-prompt", TextArea)
+        assert prompt_area.display
+        assert prompt_area.text.strip() == "Free text."
+        # …and hidden once a named prompt is chosen.
+        select.value = "Kudos default"
+        await pilot.pause()
+        assert not prompt_area.display
+
+
+async def test_settings_save_persists_default_prompt(app, tmp_path, monkeypatch):
+    """Saving the Settings screen persists default_prompt (not free text)."""
+    import kudos.ui.app as app_module
+    from kudos.config import CUSTOM_PROMPT, Settings
+    from kudos.core import prompts as prompts_module
+    from kudos.core.prompts import save_prompt
+    from kudos.ui.screens.settings_screen import SettingsScreen
+    from textual.widgets import Input, Select
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda settings: saved.append(settings))
+    monkeypatch.setattr(prompts_module, "PROMPTS_DIR", tmp_path / "prompts")
+    save_prompt("Tea Expert", "You are a master of tea.")
+    app.settings = Settings(default_prompt=CUSTOM_PROMPT, default_prompt_text="Free text.")
+
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        app.screen.query_one("#default-prompt-select", Select).value = "Tea Expert"
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.pause()
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert len(saved) == 1
+        assert app.settings.default_prompt == "Tea Expert"
+        assert app.settings.default_prompt_text == ""
+        assert app.settings.endpoint == "http://localhost:9999/v1"
+        assert saved[0] == app.settings

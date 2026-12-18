@@ -2,7 +2,8 @@
 
 V1 keeps settings minimal on purpose: the OpenAI-compatible endpoint, an
 optional API key, the model name, and the default system prompt used for new
-chats. Everything else (memory thresholds, tool behavior) is internal.
+chats (a bundled preset, a saved prompt, or free text). Everything else
+(memory thresholds, tool behavior) is internal.
 """
 
 from __future__ import annotations
@@ -17,6 +18,11 @@ SETTINGS_PATH = PROJECT_ROOT / "settings.json"
 
 DEFAULT_ENDPOINT = "http://localhost:11434/v1"
 DEFAULT_MODEL = "qwen3:8b"
+DEFAULT_PROMPT = "Kudos default"
+"""Bundled preset used for new chats when no explicit default was chosen."""
+
+CUSTOM_PROMPT = "custom"
+"""Sentinel default_prompt value: use the free-text default_prompt_text."""
 
 
 @dataclass
@@ -30,8 +36,12 @@ class Settings:
     api_key: str = ""
     """Optional bearer token; most local servers ignore it."""
 
-    system_prompt: str = ""
-    """Default system prompt for new chats; empty means use the bundled preset."""
+    default_prompt: str = DEFAULT_PROMPT
+    """Name of the bundled preset or saved prompt used for new chats, or
+    CUSTOM_PROMPT to use the free-text default_prompt_text instead."""
+
+    default_prompt_text: str = ""
+    """Free-text system prompt used when default_prompt is CUSTOM_PROMPT."""
 
     def normalized_endpoint(self) -> str:
         return self.endpoint.strip().rstrip("/")
@@ -41,11 +51,19 @@ class Settings:
 
     @classmethod
     def from_dict(cls, data: dict) -> Settings:
+        default_prompt = str(data.get("default_prompt") or DEFAULT_PROMPT)
+        prompt_text = str(data.get("default_prompt_text") or "")
+        # v0.1.x persisted the default prompt as free text in `system_prompt`;
+        # migrate a non-empty legacy value to the custom-text form.
+        if "default_prompt" not in data and str(data.get("system_prompt") or ""):
+            default_prompt = CUSTOM_PROMPT
+            prompt_text = str(data["system_prompt"])
         return cls(
             endpoint=str(data.get("endpoint") or DEFAULT_ENDPOINT),
             model=str(data.get("model") or DEFAULT_MODEL),
             api_key=str(data.get("api_key") or ""),
-            system_prompt=str(data.get("system_prompt") or ""),
+            default_prompt=default_prompt,
+            default_prompt_text=prompt_text,
         )
 
 

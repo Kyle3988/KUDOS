@@ -3,6 +3,32 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v0.2.0 — 2026-12-18
+
+Feature release: user-managed system prompt library and prompt dropdowns.
+
+- New `prompts/` directory at the project root (gitignored, alongside
+  `saved chats/`) holding user-authored prompt files (`Name.md`). New module
+  `kudos/core/prompts.py` mirrors `kudos/core/presets.py` (list / load / save
+  / delete) with atomic writes and name sanitisation.
+- Setup screen: the preset dropdown now lists bundled presets, then saved
+  prompts, then `Custom`; choosing any of them loads its text into the
+  editable prompt area. A new **Save as preset…** button saves the current
+  prompt text into the library via a name dialog (Cancel/Escape included).
+- Settings screen: the free-text "default system prompt" field is replaced by
+  a dropdown (bundled + saved + `Custom (free text)`); the free-text area is
+  only shown for the Custom option. The choice persists in `settings.json`
+  as `default_prompt` (plus `default_prompt_text` for Custom).
+- New chats now default to the **Kudos default** preset instead of the
+  alphabetical-first preset ("Dungeon Master"). Existing chats' stored
+  prompts are untouched.
+- `settings.json` migration: a legacy non-empty `system_prompt` is migrated
+  once to `default_prompt: "custom"` + `default_prompt_text`; empty legacy
+  values fall back to the Kudos default.
+- Tests: unit tests for `kudos/core/prompts.py` and config migration; UI
+  tests for both dropdowns, the save-as-preset flow, and the new default.
+- Plan: [meta/plans/2026-12-17_v0.2.0-saved-system-prompts.md](plans/2026-12-17_v0.2.0-saved-system-prompts.md)
+
 ## v0.1.2 — 2026-12-18
 
 Bug fix release.
