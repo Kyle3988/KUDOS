@@ -90,6 +90,12 @@ async def test_tool_loop_note_character():
     assert any(m.get("role") == "tool" for m in second_call_messages)
     activities = collector.of_type(ToolActivity)
     assert activities and activities[0].name == "note_character"
+    # v0.3.0: the activity carries the full call payload for expandable UI.
+    activity = activities[0]
+    assert activity.call_id == "c1"
+    assert activity.arguments == '{"note": "Kudos is cheeky."}'
+    assert activity.result == "Character note recorded."
+    assert session.messages[2].content == activity.result
 
 
 async def test_tool_loop_save_memory():
@@ -130,6 +136,58 @@ async def test_invalid_tool_arguments_are_reported_to_model():
     assert session.character_notes == []
     assert session.messages[2].role == "tool"
     assert session.messages[2].content.startswith("Error:")
+
+
+async def test_tool_activity_carries_error_result():
+    """A failed call reports the error text on both the event and the message."""
+    client = FakeClient()
+    from kudos.llm.events import ToolCallDelta
+
+    client.queue_stream(
+        [ToolCallDelta(index=0, call_id="c9", name="note_character", arguments="{bad")]
+    )
+    client.queue_stream([ContentDelta("Let me retry properly.")])
+    session = make_session()
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Hi", collector)
+
+    activity = collector.of_type(ToolActivity)[0]
+    assert activity.call_id == "c9"
+    assert activity.arguments == "{bad"
+    assert activity.result == "Error: Invalid JSON arguments for tool call."
+    # The persisted tool message carries the same result text.
+    assert session.messages[2].content == activity.result
+
+
+async def test_unknown_tool_activity_is_reported():
+    """Unknown tool names still produce a ToolActivity with the error result."""
+    client = FakeClient()
+    from kudos.llm.events import ToolCallDelta
+
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="u1",
+                name="make_pasta",
+                arguments='{"dish": "carbonara"}',
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("Oops, no such tool.")])
+    session = make_session()
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Hi", collector)
+
+    activity = collector.of_type(ToolActivity)[0]
+    assert activity.name == "make_pasta"
+    assert activity.arguments == '{"dish": "carbonara"}'
+    assert activity.result == "Error: Unknown tool: make_pasta"
+    assert session.messages[2].tool_call_id == "u1"
 
 
 async def test_duplicate_memory_not_stored_twice():

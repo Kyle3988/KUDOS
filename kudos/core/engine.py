@@ -128,15 +128,16 @@ class ChatEngine:
             if content and all(m.content != content for m in self.session.memories):
                 self.session.memories.append(MemoryEntry(content))
                 await on_event(MemorySaved(content))
-        detail = result.message if result.ok else f"{result.message} — {call.name}"
-        await on_event(ToolActivity(name=call.name, detail=detail))
-        self.session.messages.append(
-            Message(
-                "tool",
-                result.message if result.ok else f"Error: {result.message}",
-                tool_call_id=call.id,
+        result_text = result.message if result.ok else f"Error: {result.message}"
+        await on_event(
+            ToolActivity(
+                name=call.name,
+                call_id=call.id,
+                arguments=call.arguments,
+                result=result_text,
             )
         )
+        self.session.messages.append(Message("tool", result_text, tool_call_id=call.id))
 
     # -- context building ----------------------------------------------------
 

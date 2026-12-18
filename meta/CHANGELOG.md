@@ -3,6 +3,30 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v0.3.0 — 2026-12-18
+
+Feature release: expandable tool-call details in the transcript.
+
+- Every tool call now renders as a collapsed-by-default `Collapsible`
+  entry with a human-readable summary title (`Character note recorded`,
+  `Memory saved`); unknown/future tools fall back to `Used tool: <name>`,
+  so new tools get an entry automatically.
+- Expanding an entry shows the exact tool name, the arguments the model
+  supplied (pretty-printed key/value lines; raw text when arguments are not
+  valid JSON), and the result message including errors.
+- Live and reload parity: one shared rendering helper (`_tool_entry`) backs
+  both the streaming path (`ToolActivity`) and history reload, where each
+  assistant `ToolCall` is paired with its `role="tool"` message via
+  `tool_call_id`. The old flat lines (`→ name: detail` live,
+  `Kudos used tool: …` on reload) are gone.
+- `ToolActivity` now carries the full call payload (`call_id`, `arguments`,
+  `result`); its legacy `detail` field is removed. Disk format, tool
+  schemas, and execution are unchanged.
+- Tests: engine tests for the new payload and error/unknown-tool results;
+  UI tests for live rendering, expanded contents, reload parity, the
+  generic fallback, and malformed-argument display. Full suite green.
+- Plan: [meta/plans/2026-12-17_v0.3.0-expandable-tool-calls.md](plans/2026-12-17_v0.3.0-expandable-tool-calls.md)
+
 ## v0.2.0 — 2026-12-18
 
 Feature release: user-managed system prompt library and prompt dropdowns.

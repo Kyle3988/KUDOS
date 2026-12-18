@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from kudos.core.engine import ChatEngine
-from kudos.core.session import ChatSession, Message
+from kudos.core.session import ChatSession, Message, ToolCall
 from kudos.llm.events import ContentDelta, ReasoningDelta, ToolCallDelta
 from kudos.ui.app import KudosApp
 from kudos.ui.screens.chat_screen import ChatScreen
@@ -401,11 +401,155 @@ async def test_tool_activity_shown_in_transcript(app):
         assert done
 
         assert session.character_notes == ["Kudos likes tea."]
+        # v0.3.0: the tool call is a collapsed Collapsible, not a flat line.
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert len(entries) == 1
+        entry = entries[0]
+        assert entry.title == "Character note recorded"
+        assert entry.collapsed
+        # Expanding reveals the exact recorded note and the result.
+        entry.collapsed = False
+        await pilot.pause()
+        from textual.widgets import Static
+
+        text = str(app.screen.query_one(".tool-body", Static).render())
+        assert "Tool: note_character" in text
+        assert "Kudos likes tea." in text
+        assert "Character note recorded." in text
+        # The old flat live rendering is gone.
         system_texts = [
             str(getattr(w, "_markdown", ""))
             for w in app.screen.query("#chat-container Markdown")
         ]
-        assert any("note_character" in t for t in system_texts)
+        assert not any("note_character" in t for t in system_texts)
+
+
+def test_format_tool_arguments_variants():
+    """Argument pretty-printing: key/value lines, raw fallback, empty cases."""
+    from kudos.ui.screens.chat_screen import _format_tool_arguments
+
+    assert (
+        _format_tool_arguments('{"note": "Kudos likes tea."}')
+        == "  note: Kudos likes tea."
+    )
+    assert _format_tool_arguments("") == "(no arguments)"
+    assert _format_tool_arguments("{}") == "(no arguments)"
+    assert _format_tool_arguments("{bad") == "{bad"  # invalid JSON -> raw text
+    assert _format_tool_arguments("[1, 2]") == "[1, 2]"  # non-object JSON
+    assert _format_tool_arguments('{"n": 3}') == "  n: 3"  # non-string value
+
+
+async def test_tool_entry_reload_parity(app):
+    """A reloaded chat renders the same expandable entries as the live stream."""
+    from textual.widgets import Static
+
+    session = ChatSession(title="Reload parity", system_prompt="You are Kudos.")
+    session.messages = [
+        Message("user", "Note this."),
+        Message(
+            "assistant",
+            "Sure!",
+            tool_calls=[
+                ToolCall(
+                    id="c1",
+                    name="note_character",
+                    arguments='{"note": "Kudos likes tea."}',
+                )
+            ],
+        ),
+        Message("tool", "Character note recorded.", tool_call_id="c1"),
+        Message("assistant", "Done!"),
+    ]
+    # Full disk round-trip: save, load, render.
+    app.storage.save(session)
+    loaded = app.storage.load(session.chat_id)
+    engine = ChatEngine(FakeClient(), loaded)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(loaded, engine))
+        await pilot.pause()
+
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert len(entries) == 1
+        entry = entries[0]
+        assert entry.title == "Character note recorded"
+        assert entry.collapsed
+        entry.collapsed = False
+        await pilot.pause()
+        text = str(app.screen.query_one(".tool-body", Static).render())
+        assert "Kudos likes tea." in text
+        assert "Character note recorded." in text
+        # Assistant content still renders around the tool entry…
+        contents = [
+            str(getattr(w, "_markdown", ""))
+            for w in app.screen.query("#chat-container Markdown")
+        ]
+        assert any("Sure!" in c for c in contents)
+        assert any("Done!" in c for c in contents)
+        # …and the old flat reload line is gone.
+        assert not any("Kudos used tool" in c for c in contents)
+
+
+async def test_unknown_tool_renders_generic_entry(app):
+    """Future/unknown tools get a generic expandable entry, errors included."""
+    from textual.widgets import Static
+
+    session = ChatSession(title="Unknown tool", system_prompt="You are Kudos.")
+    session.messages = [
+        Message("user", "Brew something."),
+        Message(
+            "assistant",
+            "",
+            tool_calls=[
+                ToolCall(id="x1", name="quantum_brew", arguments='{"cup": "large"}')
+            ],
+        ),
+        Message("tool", "Error: Unknown tool: quantum_brew", tool_call_id="x1"),
+    ]
+    engine = ChatEngine(FakeClient(), session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert len(entries) == 1
+        entry = entries[0]
+        assert entry.title == "Used tool: quantum_brew"
+        entry.collapsed = False
+        await pilot.pause()
+        text = str(app.screen.query_one(".tool-body", Static).render())
+        assert "cup: large" in text
+        assert "Error: Unknown tool: quantum_brew" in text
+
+
+async def test_invalid_tool_arguments_error_is_expanded(app):
+    """A malformed live tool call shows raw arguments and the error expanded."""
+    from textual.widgets import Static
+
+    session = ChatSession(title="Bad args", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream(
+        [ToolCallDelta(index=0, call_id="c1", name="save_memory", arguments="{not json")]
+    )
+    client.queue_stream([ContentDelta("Let me redo that.")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Remember this.")
+        await pilot.press("ctrl+enter")
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert len(entries) == 1
+        entries[0].collapsed = False
+        await pilot.pause()
+        text = str(app.screen.query_one(".tool-body", Static).render())
+        assert "{not json" in text  # raw fallback for invalid JSON
+        assert "Error: Invalid JSON arguments for tool call." in text
 
 
 async def test_settings_prompt_dropdown_options_and_visibility(app, tmp_path, monkeypatch):

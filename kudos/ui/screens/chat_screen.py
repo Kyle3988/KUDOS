@@ -3,13 +3,15 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 
 from textual import work
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown, TextArea
+from textual.widget import Widget
+from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown, Static, TextArea
 from textual.worker import Worker
 
 from kudos.core.engine import ChatEngine, EngineEvent
@@ -25,6 +27,46 @@ from kudos.llm.events import (
 
 # How often (seconds) streaming buffers are flushed into widgets.
 FLUSH_INTERVAL = 0.2
+
+# Human-readable collapsed titles for known tools; any other (present or
+# future) tool falls back to "Used tool: <name>".
+TOOL_SUMMARY_TITLES = {
+    "note_character": "Character note recorded",
+    "save_memory": "Memory saved",
+}
+
+
+def _format_tool_arguments(arguments: str) -> str:
+    """Pretty-print tool-call arguments as indented key/value lines.
+
+    A JSON object becomes one ``key: value`` line per key; other JSON values
+    and non-JSON text are shown as-is; empty arguments become
+    ``(no arguments)``.
+    """
+    text = arguments.strip()
+    if not text:
+        return "(no arguments)"
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        return text
+    if not isinstance(parsed, dict):
+        return json.dumps(parsed, ensure_ascii=False)
+    if not parsed:
+        return "(no arguments)"
+    lines = []
+    for key, value in parsed.items():
+        rendered = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+        lines.append(f"  {key}: {rendered}")
+    return "\n".join(lines)
+
+
+def _tool_entry_body(name: str, arguments: str, result: str) -> str:
+    """Expanded-view text for one tool call: tool name, arguments, result."""
+    lines = [f"Tool: {name}", "", "Arguments:", _format_tool_arguments(arguments)]
+    if result:
+        lines += ["", f"Result: {result}"]
+    return "\n".join(lines)
 
 
 class ChatScreen(Screen):
@@ -85,6 +127,15 @@ class ChatScreen(Screen):
         margin-bottom: 1;
         border-left: solid $warning;
     }
+    .tool-container {
+        width: 100%;
+        margin-bottom: 1;
+        border-left: solid $border;
+    }
+    .tool-body {
+        padding: 0 2;
+        color: $text-muted;
+    }
     .reasoning-msg {
         color: $text-muted;
         padding: 1 2;
@@ -143,21 +194,53 @@ class ChatScreen(Screen):
 
     async def _render_history(self) -> None:
         box = self.query_one("#chat-container", VerticalScroll)
+        results = self._tool_results_by_call_id()
         for message in self.session.messages:
-            widget = self._widget_for_message(message)
-            if widget is not None:
+            for widget in self._widgets_for_message(message, results):
                 await box.mount(widget)
 
-    def _widget_for_message(self, message: Message) -> Markdown | None:
-        if message.role == "user" and message.content:
-            return Markdown(f"**You:**\n{message.content}", classes="user-msg")
-        if message.role == "assistant":
+    def _tool_results_by_call_id(self) -> dict[str, str]:
+        """Map tool_call_id -> result content so reloaded calls show results."""
+        return {
+            message.tool_call_id: message.content
+            for message in self.session.messages
+            if message.role == "tool" and message.tool_call_id
+        }
+
+    def _widgets_for_message(
+        self, message: Message, results: dict[str, str]
+    ) -> list[Widget]:
+        """Transcript widgets for one persisted message (empty if not shown).
+
+        Assistant tool calls pair with their ``role="tool"`` result messages
+        via tool_call_id, reconstructing the same expandable entries the live
+        stream produced.
+        """
+        if message.role == "user":
             if message.content:
-                return Markdown(message.content, classes="assistant-msg")
-            if message.tool_calls:
-                names = ", ".join(call.name for call in message.tool_calls)
-                return Markdown(f"*Kudos used tool: {names}*", classes="system-msg")
-        return None
+                return [Markdown(f"**You:**\n{message.content}", classes="user-msg")]
+            return []
+        if message.role == "assistant":
+            widgets: list[Widget] = []
+            if message.content:
+                widgets.append(Markdown(message.content, classes="assistant-msg"))
+            for call in message.tool_calls or []:
+                widgets.append(
+                    self._tool_entry(call.name, call.arguments, results.get(call.id, ""))
+                )
+            return widgets
+        return []
+
+    def _tool_entry(self, name: str, arguments: str, result: str) -> Collapsible:
+        """Collapsed-by-default transcript entry for one tool call.
+
+        Shared by the live stream (``ToolActivity``) and history reload so
+        both render identically. Expansion is user-driven; the title carries
+        a human-readable summary where we know the tool.
+        """
+        title = TOOL_SUMMARY_TITLES.get(name, f"Used tool: {name}")
+        body = Static(_tool_entry_body(name, arguments, result), classes="tool-body")
+        return Collapsible(body, title=title, collapsed=True, classes="tool-container")
 
     # -- scrolling helpers ----------------------------------------------------
 
@@ -217,7 +300,9 @@ class ChatScreen(Screen):
         elif isinstance(event, ToolActivity):
             await self._flush_stream()
             self._reset_round()
-            await self._add_system_message(f"→ {event.name}: {event.detail}")
+            await self._mount_scrolled(
+                self._tool_entry(event.name, event.arguments, event.result)
+            )
         elif isinstance(event, MemorySaved):
             await self._add_system_message(f"Memory saved: {event.content}")
         elif isinstance(event, TurnDone):

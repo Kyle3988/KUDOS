@@ -40,10 +40,19 @@ class ToolCallDelta:
 
 @dataclass
 class ToolActivity:
-    """Engine-level notice that a tool was executed for the user."""
+    """Engine-level notice that a tool was executed for the user.
+
+    Carries the full call payload (id, arguments, result message) so the UI
+    can render an expandable entry with exactly what was sent and what came
+    back.
+    """
 
     name: str
-    detail: str
+    call_id: str = ""
+    arguments: str = ""
+    """Raw JSON arguments the model supplied for the call."""
+    result: str = ""
+    """Result message recorded for the call (prefixed with "Error:" on failure)."""
 
 
 @dataclass
