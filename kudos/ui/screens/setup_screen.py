@@ -327,7 +327,7 @@ class SetupScreen(Screen):
             # Selecting the new prompt reloads its (just-saved) text; skip when
             # a bundled preset shadows the name so user edits are not clobbered.
             select.value = name
-        self.notify(f"Saved prompt \"{name}\" to prompts/.", severity="information")
+        self.notify(f"Saved prompt \"{name}\".", severity="information")
 
     def _start_chat(self) -> None:
         endpoint = self.query_one("#endpoint", Input).value.strip()

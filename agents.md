@@ -49,8 +49,11 @@ PATCH bump if they ship.
 - Dataclasses for domain objects (`kudos/core/session.py`), plain dicts only at
   the API boundary.
 - Chats and settings are JSON on disk; writes must be atomic (temp file +
-  `os.replace`). Never store secrets except the optional API key in
-  `settings.json`, which is gitignored.
+  `os.replace`). User data lives in per-user OS directories resolved by
+  `kudos/paths.py` (stdlib only — never add `platformdirs` as a dependency);
+  never write settings/chats/prompts next to the program source. Never store
+  secrets except the optional API key in `settings.json`, saved with `0600`
+  permissions on POSIX.
 - The engine (`kudos/core/engine.py`) must stay UI-free: it communicates only
   through the event callback. UI code lives under `kudos/ui/`.
 - Reasoning/tool-call field extraction must stay defensive (several servers name
@@ -75,6 +78,7 @@ PATCH bump if they ship.
 | Path | Purpose |
 | --- | --- |
 | `kudos/config.py` | settings.json (endpoint, key, model, system prompt) |
+| `kudos/paths.py` | per-user config/data directories, overrides, legacy migration |
 | `kudos/core/engine.py` | turn loop, tool dispatch, auto-summarization |
 | `kudos/llm/client.py` | OpenAI-compatible SSE client |
 | `kudos/llm/tools.py` | tool schemas + dispatch |

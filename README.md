@@ -25,8 +25,9 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
 - **Presets** — bundled system-prompt templates (Kudos default, Dungeon Master,
   Spaceship AI, Potato Consultant). Editable per chat; edits never overwrite the
   bundled files.
-- **Saved chats** — every conversation is JSON on disk in `saved chats/`, with
-  atomic writes, an explicit Save button, and auto-save after each turn.
+- **Saved chats** — every conversation is JSON on disk in the per-user data
+  directory (`~/.local/share/kudos/chats` by default on Linux), with atomic
+  writes, an explicit Save button, and auto-save after each turn.
 - **Interruptible generation** — stop mid-stream; the session rolls back cleanly
   to its pre-turn state and your typed text is restored.
 
@@ -53,9 +54,31 @@ python3 main.py
 4. Pick a preset or write your own system prompt.
 5. **Test connection** verifies the endpoint, then **Start chat**.
 
-Settings (endpoint / key / model / default prompt) persist in `settings.json`
-(gitignored — it may contain an API key) and can be changed anytime from the
-menu's **Settings** screen.
+Settings (endpoint / key / model / default prompt / theme / compaction) persist
+in the per-user config directory's `settings.json` (`~/.config/kudos/settings.json`
+on Linux; `0600` file permissions when saved on POSIX) and can be changed
+anytime from the menu's **Settings** screen.
+
+## User data directories
+
+KUDOS never writes user data next to the program, so the installation
+directory can be read-only and KUDOS can be started from any working directory.
+Paths are resolved with the standard library only (`kudos/paths.py`):
+
+| Platform | Config (`settings.json`) | Data (`chats/`, `prompts/`) |
+| --- | --- | --- |
+| Linux | `$XDG_CONFIG_HOME/kudos` or `~/.config/kudos` | `$XDG_DATA_HOME/kudos` or `~/.local/share/kudos` |
+| macOS | `~/Library/Application Support/KUDOS` | `~/Library/Application Support/KUDOS` |
+| Windows | `%APPDATA%\KUDOS` | `%LOCALAPPDATA%\KUDOS` (falls back to `%APPDATA%`) |
+
+Set `KUDOS_CONFIG_DIR` and/or `KUDOS_DATA_DIR` to override these locations
+(useful for portable use and tests). On startup, legacy project-root data
+(`settings.json`, `saved chats/*.json`, `prompts/*.md`) is copied atomically
+into the new locations when the new locations are empty. Legacy files are
+never deleted or modified, so nothing is lost if you downgrade.
+
+Prompts saved from Setup live in `<data>/prompts/`; bundled presets remain
+read-only package resources in `kudos/presets/`.
 
 ## Key bindings
 
@@ -71,24 +94,25 @@ menu's **Settings** screen.
 ```
 main.py               entry point
 kudos/
-  config.py           settings.json load/save
+  config.py           settings.json load/save (user config dir)
+  paths.py            stdlib per-user directory resolver + legacy migration
   core/
     session.py        chat session + message model
-    storage.py        JSON chat storage (atomic writes)
+    storage.py        JSON chat storage (atomic writes, user data dir)
     presets.py        bundled prompt presets
+    prompts.py        user-saved prompt library (user data dir)
     engine.py         turn loop, tool dispatch, auto-summarization
   llm/
     client.py         OpenAI-compatible SSE client
     events.py         streaming/turn events
     tools.py          tool schemas + execution
-  presets/            bundled system-prompt presets
+  presets/            bundled system-prompt presets (read-only)
   ui/
     app.py            app shell, theme
     theme.py          KUDOS color theme
     screens/          menu, setup, chat, settings
 tests/                unit + headless UI tests (Pilot)
 meta/                 plans + changelog (versioning workflow)
-saved chats/          your conversations (gitignored)
 ```
 
 ## Development

@@ -1,9 +1,9 @@
-"""Persisted application settings (settings.json at the project root).
+"""Persisted application settings (settings.json in the user config directory).
 
-V1 keeps settings minimal on purpose: the OpenAI-compatible endpoint, an
-optional API key, the model name, and the default system prompt used for new
-chats (a bundled preset, a saved prompt, or free text). Everything else
-(memory thresholds, tool behavior) is internal.
+Settings cover the OpenAI-compatible endpoint, optional API key, model,
+default system prompt, theme, context-compaction counts, and the Scene-mode
+template (mode, prompt, cast). Uses the per-user config directory from
+:mod:`kudos.paths`; an explicit path can always be injected for tests.
 """
 
 from __future__ import annotations
@@ -14,10 +14,13 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from kudos import paths
 from kudos.core.session import MODE_CHAT, MODE_SCENE
 
-PROJECT_ROOT = Path(__file__).resolve().parent.parent
-SETTINGS_PATH = PROJECT_ROOT / "settings.json"
+PROJECT_ROOT = paths.PROJECT_ROOT
+_DEFAULT_SETTINGS_PATH = paths.get_settings_path()
+SETTINGS_PATH = _DEFAULT_SETTINGS_PATH
+"""Compatibility snapshot; resolution is dynamic unless this is patched."""
 
 DEFAULT_ENDPOINT = "http://localhost:11434/v1"
 DEFAULT_MODEL = "qwen3:8b"
@@ -159,8 +162,15 @@ class Settings:
 DEFAULT_SETTINGS = Settings()
 
 
-def load_settings(path: Path = SETTINGS_PATH) -> Settings:
+def _default_settings_path() -> Path:
+    if Path(SETTINGS_PATH) != _DEFAULT_SETTINGS_PATH:
+        return Path(SETTINGS_PATH)
+    return paths.get_settings_path()
+
+
+def load_settings(path: Path | None = None) -> Settings:
     """Load settings from disk, falling back to defaults when missing or corrupt."""
+    path = _default_settings_path() if path is None else Path(path)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -170,13 +180,19 @@ def load_settings(path: Path = SETTINGS_PATH) -> Settings:
     return Settings.from_dict(data)
 
 
-def save_settings(settings: Settings, path: Path = SETTINGS_PATH) -> Path:
-    """Atomically persist settings to disk."""
+def save_settings(settings: Settings, path: Path | None = None) -> Path:
+    """Atomically persist settings to disk (0600 permissions on POSIX)."""
+    path = _default_settings_path() if path is None else Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".json.tmp")
     temporary.write_text(
         json.dumps(settings.to_dict(), indent=2, ensure_ascii=False),
         encoding="utf-8",
     )
+    if os.name == "posix":
+        try:
+            os.chmod(temporary, 0o600)
+        except OSError:
+            pass
     os.replace(temporary, path)
     return path

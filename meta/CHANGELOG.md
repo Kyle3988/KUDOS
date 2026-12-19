@@ -3,6 +3,37 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.3.0 — 2026-12-19
+
+Feature release: store user data in OS per-user directories with legacy migration.
+
+- Added `kudos/paths.py`, a stdlib-only (no `platformdirs`) dynamic resolver
+  for user config/data directories. Linux uses `$XDG_CONFIG_HOME/kudos`
+  (`~/.config/kudos`) and `$XDG_DATA_HOME/kudos` (`~/.local/share/kudos`);
+  macOS uses `~/Library/Application Support/KUDOS`; Windows uses
+  `%APPDATA%\KUDOS` / `%LOCALAPPDATA%\KUDOS`. `KUDOS_CONFIG_DIR` and
+  `KUDOS_DATA_DIR` override everything (tests/portable use).
+- `settings.json` moved to the config directory; saved chats moved to
+  `<data>/chats/`; user prompts moved to `<data>/prompts/`. Bundled presets
+  stay read-only package resources. Changed data is created on demand, works
+  from any cwd and with a read-only program directory, and settings/chat JSON
+  writes use atomic temp-file replacement with `0600` permissions on POSIX
+  where practical.
+- Startup migration copies legacy project-root `settings.json`,
+  `saved chats/*.json`, and `prompts/*.md` atomically into the user
+  directories only when the new locations are empty; legacy files are never
+  deleted or modified, and copy failures never block startup.
+- UI save notifications now display the actual tilde-shortened destination
+  path instead of claiming project-root `saved chats/`.
+- Updated README and `agents.md` with the user-data directory table, env
+  overrides, migration behavior, and new project layout.
+- Tests: new `tests/test_paths.py` covers XDG fallbacks/overrides,
+  macOS/Windows defaults, settings permissions, default prompt/chat storage,
+  non-destructive idempotent migration, and app startup migration; autouse
+  fixture isolates tests from real user directories. Full suite green
+  (154 passed).
+- Plan: [meta/plans/2026-12-17_v1.3.0-user-data-directories.md](plans/2026-12-17_v1.3.0-user-data-directories.md)
+
 ## v1.2.0 — 2026-12-19
 
 Feature release: configurable message-count context compaction.

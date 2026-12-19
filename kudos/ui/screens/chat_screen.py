@@ -14,6 +14,7 @@ from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown, Static, TextArea
 from textual.worker import Worker
 
+from kudos import paths
 from kudos.core.engine import ChatEngine, EngineEvent
 from kudos.core.scene import SILENCE_MARKER, SceneEngine
 from kudos.core.session import ChatSession, Message
@@ -557,4 +558,6 @@ class ChatScreen(Screen):
             self.app.notify(f"Could not save chat: {error}", severity="error")
             return
         if not silent:
-            self.app.notify(f"Saved to saved chats/{path.name}", severity="information")
+            self.app.notify(
+                f"Saved to {paths.shorten_path(path)}", severity="information"
+            )

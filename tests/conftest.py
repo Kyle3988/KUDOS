@@ -13,6 +13,19 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def isolated_user_dirs(tmp_path, monkeypatch):
+    """Keep tests away from the real user config/data directories."""
+    from kudos import paths
+
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg-config"))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg-data"))
+    monkeypatch.delenv("KUDOS_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("KUDOS_DATA_DIR", raising=False)
+    monkeypatch.setattr(paths, "PROJECT_ROOT", tmp_path / "empty-legacy-project")
+    return tmp_path
+
+
 class FakeClient:
     """Replays queued responses for stream()/complete() without network access."""
 

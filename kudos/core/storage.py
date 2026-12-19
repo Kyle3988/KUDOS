@@ -7,6 +7,7 @@ import os
 import re
 from pathlib import Path
 
+from kudos import paths
 from kudos.core.session import ChatSession
 
 
@@ -18,8 +19,10 @@ class ChatStorage:
     file is renamed into place with os.replace.
     """
 
-    def __init__(self, directory: Path):
-        self.directory = Path(directory)
+    def __init__(self, directory: Path | None = None):
+        self.directory = (
+            Path(directory) if directory is not None else paths.get_chats_dir()
+        )
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def list_chats(self) -> list[ChatSession]:
@@ -89,6 +92,11 @@ class ChatStorage:
             json.dumps(chat.to_dict(), indent=2, ensure_ascii=False),
             encoding="utf-8",
         )
+        if os.name == "posix":
+            try:
+                os.chmod(temporary, 0o600)
+            except OSError:
+                pass
         os.replace(temporary, path)
 
     @staticmethod

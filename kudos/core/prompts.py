@@ -1,10 +1,9 @@
-"""User-managed system prompt library (the prompts/ directory).
+"""User-managed system prompt library (the user data prompts/ directory).
 
 Saved prompts are plain Markdown files (``Name.md``) authored by the user,
-stored in a gitignored ``prompts/`` directory at the project root alongside
-``saved chats/`` and ``settings.json``. This module mirrors
-:mod:`kudos.core.presets` (list / load / save / delete) but for the user
-library instead of the bundled presets.
+stored under the per-user data directory from :mod:`kudos.paths`. This module
+mirrors :mod:`kudos.core.presets` (list / load / save / delete) but for the
+user library instead of the bundled presets.
 """
 
 from __future__ import annotations
@@ -13,9 +12,11 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from kudos.config import PROJECT_ROOT
+from kudos import paths
 
-PROMPTS_DIR = PROJECT_ROOT / "prompts"
+_DEFAULT_PROMPTS_DIR = paths.get_prompts_dir()
+PROMPTS_DIR = _DEFAULT_PROMPTS_DIR
+"""Default resolved dynamically unless tests patch this module attribute."""
 
 
 @dataclass(frozen=True)
@@ -26,8 +27,13 @@ class SavedPrompt:
 
 def _resolve_dir(directory: Path | None) -> Path:
     # Resolved at call time (not at definition time) so tests can point the
-    # library at a temporary directory by patching PROMPTS_DIR.
-    return PROMPTS_DIR if directory is None else directory
+    # library at a temporary directory by patching PROMPTS_DIR, and default
+    # resolution follows the current environment/user directories.
+    if directory is not None:
+        return Path(directory)
+    if Path(PROMPTS_DIR) != _DEFAULT_PROMPTS_DIR:
+        return Path(PROMPTS_DIR)
+    return paths.get_prompts_dir()
 
 
 def _safe_name(name: str) -> str:
