@@ -1,3 +1,5 @@
+import json
+
 from kudos.core.session import ChatSession, MemoryEntry, Message, ToolCall
 from kudos.core.storage import ChatStorage
 
@@ -14,7 +16,7 @@ def make_chat(title="Tea chat", **kwargs) -> ChatSession:
 def test_save_and_load_roundtrip(tmp_path):
     storage = ChatStorage(tmp_path / "chats")
     chat = make_chat()
-    chat.memories.append(MemoryEntry("User likes tea.", [0]))
+    chat.memories.append(MemoryEntry("User likes tea.", [0], title="Tea"))
     chat.add_character_note("Kudos is cheeky.")
     path = storage.save(chat)
     assert path.exists()
@@ -23,7 +25,99 @@ def test_save_and_load_roundtrip(tmp_path):
     assert loaded.title == "Tea chat"
     assert loaded.messages[0].content == "Hello"
     assert loaded.memories[0].content == "User likes tea."
-    assert loaded.character_notes == ["Kudos is cheeky."]
+    assert loaded.memories[0].title == "Tea"
+    assert loaded.memories[0].source_indices == [0]
+    assert [(n.title, n.content) for n in loaded.character_notes] == [
+        ("Note 1", "Kudos is cheeky.")
+    ]
+
+
+def test_structured_entries_roundtrip_chat_and_persona(tmp_path):
+    from kudos.core.session import CharacterNote, Persona
+
+    storage = ChatStorage(tmp_path / "chats")
+    chat = make_chat()
+    chat.create_entry("character_note", "Cheeky", "Kudos is cheeky.")
+    chat.create_entry("memory", "Tea", "User likes tea.")
+    chat.edit_entry("memory", "tea", "User loves tea.")
+    persona = Persona(id="kevin", name="Kevin", description="An accountant.")
+    persona.create_entry("character_note", "Debt", "Owes the firm money.")
+    persona.create_entry("memory", "Invoice", "Signed the missing invoice.")
+    chat.personas.append(persona)
+    storage.save(chat)
+
+    loaded = storage.load(chat.chat_id)
+    assert [(n.title, n.content) for n in loaded.character_notes] == [
+        ("Cheeky", "Kudos is cheeky.")
+    ]
+    assert [(m.title, m.content) for m in loaded.memories] == [
+        ("Tea", "User loves tea.")
+    ]
+    restored = loaded.persona_by_id("kevin")
+    assert [(n.title, n.content) for n in restored.character_notes] == [
+        ("Debt", "Owes the firm money.")
+    ]
+    assert [(m.title, m.content) for m in restored.memories] == [
+        ("Invoice", "Signed the missing invoice.")
+    ]
+
+
+def test_legacy_string_notes_and_untitled_memories_migrate(tmp_path):
+    storage = ChatStorage(tmp_path / "chats")
+    legacy = {
+        "title": "Legacy chat",
+        "system_prompt": "You are Kudos.",
+        "chat_id": "legacy1",
+        "messages": [{"role": "user", "content": "Hi"}],
+        "character_notes": ["Kudos is cheeky.", "Kudos likes tea."],
+        "memories": [
+            {"content": "User has a cat.", "source_indices": [0]},
+            {"content": "User lives in Lisbon."},
+        ],
+        "personas": [
+            {
+                "id": "kevin",
+                "name": "Kevin",
+                "character_notes": ["Nervous.", "Hates late trains."],
+                "memories": [{"content": "Lost the report."}],
+            }
+        ],
+    }
+    path = tmp_path / "chats" / "Legacy chat.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(legacy), encoding="utf-8")
+
+    loaded = storage.load("legacy1")
+    assert [(n.title, n.content) for n in loaded.character_notes] == [
+        ("Note 1", "Kudos is cheeky."),
+        ("Note 2", "Kudos likes tea."),
+    ]
+    assert [(m.title, m.content) for m in loaded.memories] == [
+        ("Memory 1", "User has a cat."),
+        ("Memory 2", "User lives in Lisbon."),
+    ]
+    assert loaded.memories[0].source_indices == [0]
+    kevin = loaded.persona_by_id("kevin")
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Note 1", "Nervous."),
+        ("Note 2", "Hates late trains."),
+    ]
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        ("Memory 1", "Lost the report.")
+    ]
+    # Writes use the new structured shape.
+    storage.save(loaded)
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["character_notes"][0] == {
+        "title": "Note 1",
+        "content": "Kudos is cheeky.",
+    }
+    assert saved["memories"][0]["title"] == "Memory 1"
+    assert saved["personas"][0]["character_notes"][0] == {
+        "title": "Note 1",
+        "content": "Nervous.",
+    }
+    assert saved["personas"][0]["memories"][0]["title"] == "Memory 1"
 
 
 def test_list_chats_sorted_by_updated(tmp_path):

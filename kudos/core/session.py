@@ -14,6 +14,83 @@ MODE_CHAT = "chat"
 MODE_SCENE = "scene"
 """Multi-persona scene: a Narrator directs personas via tool calls."""
 
+ENTRY_KIND_CHARACTER_NOTE = "character_note"
+ENTRY_KIND_MEMORY = "memory"
+ENTRY_KINDS = (ENTRY_KIND_CHARACTER_NOTE, ENTRY_KIND_MEMORY)
+
+ENTRY_LABELS = {
+    ENTRY_KIND_CHARACTER_NOTE: "character note",
+    ENTRY_KIND_MEMORY: "memory",
+}
+
+
+class EntryError(ValueError):
+    """A structured note/memory operation failed (e.g. duplicate title)."""
+
+
+def normalize_title(title: Any) -> str:
+    """Trim a title and collapse internal whitespace; case is preserved."""
+    return " ".join(str(title or "").split())
+
+
+def normalize_content(content: Any) -> str:
+    """Trim leading/trailing whitespace from entry content."""
+    return str(content or "").strip()
+
+
+def title_key(title: str) -> str:
+    """Comparison key for titles: normalized whitespace + case-insensitive."""
+    return normalize_title(title).casefold()
+
+
+def derive_title(
+    content: str, fallback: str = "Entry", index: int | None = None
+) -> str:
+    """Derive a readable title from legacy content that has no title."""
+    cleaned = normalize_title(content)
+    if cleaned:
+        if len(cleaned) > 48:
+            cleaned = cleaned[:48].rstrip() + "..."
+        return cleaned
+    if index is not None:
+        return f"{fallback} {index}"
+    return fallback
+
+
+def unique_title(base: str, taken_titles: list[str]) -> str:
+    """Return *base* (or a numbered variant) not present in *taken_titles*."""
+    cleaned = normalize_title(base) or "Entry"
+    taken = {title_key(title) for title in taken_titles}
+    candidate = cleaned
+    counter = 2
+    while title_key(candidate) in taken:
+        candidate = f"{cleaned} ({counter})"
+        counter += 1
+    return candidate
+
+
+def format_entry_line(entry: Any) -> str:
+    return f"- {entry.title}: {entry.content}"
+
+
+def format_entries_section(heading: str, entries: list[Any]) -> str:
+    """Render titled entries under a heading (empty string when no entries)."""
+    if not entries:
+        return ""
+    return heading + "\n" + "\n".join(format_entry_line(entry) for entry in entries)
+
+
+def _unique_entry_titles(entries: list[Any], fallback: str) -> list[Any]:
+    """Ensure every loaded entry has a distinct, non-empty title."""
+    taken: list[str] = []
+    for index, entry in enumerate(entries, start=1):
+        base = normalize_title(getattr(entry, "title", "")) or derive_title(
+            getattr(entry, "content", ""), fallback, index
+        )
+        entry.title = unique_title(base, taken)
+        taken.append(entry.title)
+    return entries
+
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -125,31 +202,197 @@ class Message:
 
 
 @dataclass
+class CharacterNote:
+    """One titled, durable fact about a character/persona."""
+
+    title: str
+    content: str
+
+    def __post_init__(self) -> None:
+        self.content = normalize_content(self.content)
+        self.title = normalize_title(self.title) or derive_title(
+            self.content, "Note"
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"title": self.title, "content": self.content}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> CharacterNote:
+        if isinstance(data, str):
+            # Legacy character_notes entries were bare strings.
+            return cls(title=derive_title(data, "Note"), content=data)
+        if not isinstance(data, dict):
+            return cls(title="Note", content="")
+        content = str(data.get("content") or data.get("note") or "")
+        title = data.get("title")
+        return cls(
+            title=str(title or "") or derive_title(content, "Note"),
+            content=content,
+        )
+
+
+@dataclass
 class MemoryEntry:
-    """A long-term memory distilled from older messages."""
+    """A titled long-term memory (auto-summarized or explicitly stored)."""
 
     content: str
     source_indices: list[int] = field(default_factory=list)
     created_at: str = field(default_factory=_now)
+    title: str = ""
+
+    def __post_init__(self) -> None:
+        self.content = normalize_content(self.content)
+        self.title = normalize_title(self.title) or derive_title(
+            self.content, "Memory"
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "title": self.title,
             "content": self.content,
             "source_indices": list(self.source_indices),
             "created_at": self.created_at,
         }
 
     @classmethod
-    def from_dict(cls, data: dict[str, Any]) -> MemoryEntry:
+    def from_dict(cls, data: Any) -> MemoryEntry:
+        if isinstance(data, str):
+            data = {"content": data}
+        if not isinstance(data, dict):
+            return cls(content="")
+        indices: list[int] = []
+        for raw_index in data.get("source_indices") or []:
+            try:
+                indices.append(int(raw_index))
+            except (TypeError, ValueError):
+                continue
+        content = str(data.get("content") or "")
+        title = data.get("title")
         return cls(
-            content=str(data.get("content") or ""),
-            source_indices=[int(i) for i in data.get("source_indices") or []],
+            content=content,
+            source_indices=indices,
             created_at=str(data.get("created_at") or _now()),
+            title=str(title or "") or derive_title(content, "Memory"),
         )
 
 
+class EntryStoreMixin:
+    """Shared list/create/edit/delete operations for titled entries.
+
+    Used by both :class:`ChatSession` (chat-level stores) and
+    :class:`Persona` (persona-scoped stores). Operations are keyed by kind +
+    title; titles are trimmed, whitespace-collapsed, and matched
+    case-insensitively. Content is trimmed and must be non-empty.
+    """
+
+    character_notes: list[CharacterNote]
+    memories: list[MemoryEntry]
+
+    def entries_for_kind(self, kind: str) -> list[Any]:
+        if kind == ENTRY_KIND_CHARACTER_NOTE:
+            return self.character_notes
+        if kind == ENTRY_KIND_MEMORY:
+            return self.memories
+        raise EntryError(
+            f"Invalid kind '{kind}'. Use 'character_note' or 'memory'."
+        )
+
+    def list_entries(self, kind: str) -> list[Any]:
+        return list(self.entries_for_kind(kind))
+
+    def find_entry(self, kind: str, title: str) -> Any | None:
+        entries = self.entries_for_kind(kind)
+        wanted = title_key(title)
+        if not wanted:
+            return None
+        for entry in entries:
+            if title_key(entry.title) == wanted:
+                return entry
+        return None
+
+    def create_entry(self, kind: str, title: str, content: str) -> Any:
+        entries = self.entries_for_kind(kind)
+        clean_title = normalize_title(title)
+        clean_content = normalize_content(content)
+        label = ENTRY_LABELS[kind]
+        if not clean_title:
+            raise EntryError("Missing required argument: title.")
+        if not clean_content:
+            raise EntryError("Missing required argument: content.")
+        if any(title_key(entry.title) == title_key(clean_title) for entry in entries):
+            raise EntryError(
+                f"A {label} titled '{clean_title}' already exists. "
+                "Use edit_entry to change it instead."
+            )
+        if kind == ENTRY_KIND_MEMORY:
+            entry: Any = MemoryEntry(content=clean_content, title=clean_title)
+        else:
+            entry = CharacterNote(title=clean_title, content=clean_content)
+        entries.append(entry)
+        return entry
+
+    def edit_entry(self, kind: str, title: str, content: str) -> Any:
+        entry = self.find_entry(kind, title)
+        if entry is None:
+            raise EntryError(self._missing_entry_message(kind, title))
+        clean_content = normalize_content(content)
+        if not clean_content:
+            raise EntryError("Missing required argument: content.")
+        entry.content = clean_content
+        return entry
+
+    def delete_entry(self, kind: str, title: str) -> Any:
+        entry = self.find_entry(kind, title)
+        if entry is None:
+            raise EntryError(self._missing_entry_message(kind, title))
+        self.entries_for_kind(kind).remove(entry)
+        return entry
+
+    @staticmethod
+    def _missing_entry_message(kind: str, title: str) -> str:
+        label = ENTRY_LABELS.get(kind, "entry")
+        clean = normalize_title(title)
+        return (
+            f"No {label} titled '{clean}'. "
+            "Use list_entries to see available titles."
+        )
+
+
+def _parse_character_notes(raw: Any) -> list[CharacterNote]:
+    if not isinstance(raw, list):
+        return []
+    notes = []
+    for index, item in enumerate(raw, start=1):
+        note = CharacterNote.from_dict(item)
+        legacy = isinstance(item, str) or (
+            isinstance(item, dict) and not normalize_title(item.get("title", ""))
+        )
+        if legacy:
+            note.title = f"Note {index}"
+        if note.content:
+            notes.append(note)
+    return _unique_entry_titles(notes, "Note")
+
+
+def _parse_memories(raw: Any) -> list[MemoryEntry]:
+    if not isinstance(raw, list):
+        return []
+    memories = []
+    for index, item in enumerate(raw, start=1):
+        memory = MemoryEntry.from_dict(item)
+        legacy = isinstance(item, str) or (
+            isinstance(item, dict) and not normalize_title(item.get("title", ""))
+        )
+        if legacy:
+            memory.title = f"Memory {index}"
+        if memory.content:
+            memories.append(memory)
+    return _unique_entry_titles(memories, "Memory")
+
+
 @dataclass
-class Persona:
+class Persona(EntryStoreMixin):
     """A character in a Scene-mode chat.
 
     Personas are never deleted by being written out of the scene: leaving the
@@ -161,27 +404,52 @@ class Persona:
     name: str
     description: str = ""
     """One-sentence description shown by the list_personas tool."""
-    character_notes: list[str] = field(default_factory=list)
+    character_notes: list[CharacterNote] = field(default_factory=list)
     memories: list[MemoryEntry] = field(default_factory=list)
     active: bool = True
     deactivated_reason: str = ""
     """In-story reason recorded when the persona was deactivated."""
 
-    def add_character_note(self, note: str) -> None:
-        cleaned = note.strip()
-        if cleaned and cleaned not in self.character_notes:
-            self.character_notes.append(cleaned)
+    def add_character_note(
+        self, note: str, *, title: str | None = None
+    ) -> CharacterNote | None:
+        """Convenience helper for adding a note by content (dedupes content)."""
+        cleaned = normalize_content(note)
+        if not cleaned:
+            return None
+        if any(existing.content == cleaned for existing in self.character_notes):
+            return None
+        chosen = (
+            normalize_title(title)
+            if title
+            else f"Note {len(self.character_notes) + 1}"
+        )
+        chosen = unique_title(
+            chosen, [existing.title for existing in self.character_notes]
+        )
+        entry = CharacterNote(title=chosen, content=cleaned)
+        self.character_notes.append(entry)
+        return entry
 
-    def add_memory(self, memory: MemoryEntry) -> None:
-        if all(existing.content != memory.content for existing in self.memories):
-            self.memories.append(memory)
+    def add_memory(self, memory: MemoryEntry) -> bool:
+        """Add a memory, deduping identical content; returns whether added."""
+        if not memory.content:
+            return False
+        if any(existing.content == memory.content for existing in self.memories):
+            return False
+        memory.title = unique_title(
+            memory.title or derive_title(memory.content, "Memory"),
+            [existing.title for existing in self.memories],
+        )
+        self.memories.append(memory)
+        return True
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
             "name": self.name,
             "description": self.description,
-            "character_notes": list(self.character_notes),
+            "character_notes": [note.to_dict() for note in self.character_notes],
             "memories": [memory.to_dict() for memory in self.memories],
             "active": self.active,
             "deactivated_reason": self.deactivated_reason,
@@ -193,17 +461,15 @@ class Persona:
             id=str(data.get("id") or ""),
             name=str(data.get("name") or "Unnamed persona"),
             description=str(data.get("description") or ""),
-            character_notes=[str(note) for note in data.get("character_notes") or []],
-            memories=[
-                MemoryEntry.from_dict(memory) for memory in data.get("memories") or []
-            ],
+            character_notes=_parse_character_notes(data.get("character_notes")),
+            memories=_parse_memories(data.get("memories")),
             active=bool(data.get("active", True)),
             deactivated_reason=str(data.get("deactivated_reason") or ""),
         )
 
 
 @dataclass
-class ChatSession:
+class ChatSession(EntryStoreMixin):
     """One saved conversation: system prompt, character notes, messages, memories.
 
     Scene-mode chats additionally carry a conversation mode, the Narrator's
@@ -212,7 +478,7 @@ class ChatSession:
 
     title: str
     system_prompt: str
-    character_notes: list[str] = field(default_factory=list)
+    character_notes: list[CharacterNote] = field(default_factory=list)
     messages: list[Message] = field(default_factory=list)
     memories: list[MemoryEntry] = field(default_factory=list)
     chat_id: str = field(default_factory=lambda: uuid.uuid4().hex)
@@ -244,11 +510,27 @@ class ChatSession:
             self.interruption_facts.append(cleaned)
             self.touch()
 
-    def add_character_note(self, note: str) -> None:
-        cleaned = note.strip()
-        if cleaned and cleaned not in self.character_notes:
-            self.character_notes.append(cleaned)
-            self.touch()
+    def add_character_note(
+        self, note: str, *, title: str | None = None
+    ) -> CharacterNote | None:
+        """Convenience helper for adding a note by content (dedupes content)."""
+        cleaned = normalize_content(note)
+        if not cleaned:
+            return None
+        if any(existing.content == cleaned for existing in self.character_notes):
+            return None
+        chosen = (
+            normalize_title(title)
+            if title
+            else f"Note {len(self.character_notes) + 1}"
+        )
+        chosen = unique_title(
+            chosen, [existing.title for existing in self.character_notes]
+        )
+        entry = CharacterNote(title=chosen, content=cleaned)
+        self.character_notes.append(entry)
+        self.touch()
+        return entry
 
     def is_scene(self) -> bool:
         return self.mode == MODE_SCENE
@@ -284,7 +566,7 @@ class ChatSession:
         return {
             "title": self.title,
             "system_prompt": self.system_prompt,
-            "character_notes": list(self.character_notes),
+            "character_notes": [note.to_dict() for note in self.character_notes],
             "messages": [message.to_dict() for message in self.messages],
             "memories": [memory.to_dict() for memory in self.memories],
             "chat_id": self.chat_id,
@@ -305,9 +587,9 @@ class ChatSession:
         return cls(
             title=str(data.get("title") or "Untitled chat"),
             system_prompt=str(data.get("system_prompt") or ""),
-            character_notes=[str(n) for n in data.get("character_notes") or []],
+            character_notes=_parse_character_notes(data.get("character_notes")),
             messages=[Message.from_dict(m) for m in data.get("messages") or []],
-            memories=[MemoryEntry.from_dict(m) for m in data.get("memories") or []],
+            memories=_parse_memories(data.get("memories")),
             chat_id=str(data.get("chat_id") or uuid.uuid4().hex),
             created_at=str(data.get("created_at") or _now()),
             updated_at=str(data.get("updated_at") or _now()),

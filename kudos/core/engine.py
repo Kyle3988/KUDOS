@@ -18,7 +18,19 @@ from kudos.config import (
     parse_compaction_window,
     parse_message_threshold,
 )
-from kudos.core.session import ChatSession, MemoryEntry, Message, ToolCall
+from kudos.core.session import (
+    ENTRY_KIND_CHARACTER_NOTE,
+    ENTRY_KIND_MEMORY,
+    ENTRY_LABELS,
+    ChatSession,
+    EntryError,
+    MemoryEntry,
+    Message,
+    ToolCall,
+    format_entries_section,
+    format_entry_line,
+    unique_title,
+)
 from kudos.llm.client import OpenAICompatibleClient
 from kudos.llm.events import (
     ContentDelta,
@@ -29,7 +41,15 @@ from kudos.llm.events import (
     ToolCallDelta,
     TurnDone,
 )
-from kudos.llm.tools import TOOL_NOTE_CHARACTER, TOOL_SAVE_MEMORY, execute_tool, tool_schemas
+from kudos.llm.tools import (
+    ENTRY_TOOLS,
+    TOOL_CREATE_ENTRY,
+    TOOL_DELETE_ENTRY,
+    TOOL_EDIT_ENTRY,
+    TOOL_LIST_ENTRIES,
+    execute_tool,
+    tool_schemas,
+)
 
 EngineEvent = (
     ReasoningDelta | ContentDelta | ToolActivity | MemorySaved | TurnDone | PersonaRefused
@@ -38,6 +58,8 @@ EventCallback = Callable[[EngineEvent], Awaitable[None]]
 
 # Max sentences the summarizer may use per memory entry.
 SUMMARY_SENTENCE_LIMIT = 3
+# Title prefix for memories created by automatic summarization.
+SUMMARY_TITLE = "Conversation summary"
 # Safety bound on consecutive tool-call rounds within one turn.
 MAX_TOOL_ROUNDS = 4
 
@@ -48,6 +70,47 @@ Output only the memory summary.
 
 Conversation:
 {transcript}"""
+
+
+def apply_entry_operation(
+    store: Any, name: str, data: dict[str, Any]
+) -> tuple[str, str | None]:
+    """Apply one validated structured-entry tool call to *store*.
+
+    ``store`` is a :class:`ChatSession` or :class:`Persona` (both implement
+    :class:`EntryStoreMixin`). Returns ``(result_text, memory_content)``:
+    failures start with ``"Error:"`` (returned to the model and shown on the
+    tool entry), and ``memory_content`` is set when a memory was created or
+    edited so the caller can announce/emit it as appropriate.
+    """
+    kind = str(data.get("kind") or "")
+    label = ENTRY_LABELS.get(kind, "entry")
+    try:
+        if name == TOOL_LIST_ENTRIES:
+            entries = store.list_entries(kind)
+            if not entries:
+                return f"No {label} entries.", None
+            lines = [f"{label.capitalize()} entries:"]
+            lines.extend(format_entry_line(entry) for entry in entries)
+            return "\n".join(lines), None
+        if name == TOOL_CREATE_ENTRY:
+            entry = store.create_entry(
+                kind, str(data.get("title") or ""), str(data.get("content") or "")
+            )
+            memory = entry.content if kind == ENTRY_KIND_MEMORY else None
+            return f"Created {label} '{entry.title}'.", memory
+        if name == TOOL_EDIT_ENTRY:
+            entry = store.edit_entry(
+                kind, str(data.get("title") or ""), str(data.get("content") or "")
+            )
+            memory = entry.content if kind == ENTRY_KIND_MEMORY else None
+            return f"Updated {label} '{entry.title}'.", memory
+        if name == TOOL_DELETE_ENTRY:
+            entry = store.delete_entry(kind, str(data.get("title") or ""))
+            return f"Deleted {label} '{entry.title}'.", None
+    except EntryError as error:
+        return f"Error: {error}", None
+    return f"Error: Unknown entry operation: {name}", None
 
 
 class ChatEngine:
@@ -137,14 +200,18 @@ class ChatEngine:
 
     async def _run_tool(self, call: ToolCall, on_event: EventCallback) -> None:
         result = execute_tool(call.name, call.arguments)
-        if result.ok and call.name == TOOL_NOTE_CHARACTER:
-            self.session.add_character_note(str(result.data.get("note", "")))
-        elif result.ok and call.name == TOOL_SAVE_MEMORY:
-            content = str(result.data.get("content", ""))
-            if content and all(m.content != content for m in self.session.memories):
-                self.session.memories.append(MemoryEntry(content))
-                await on_event(MemorySaved(content))
-        result_text = result.message if result.ok else f"Error: {result.message}"
+        if not result.ok:
+            result_text = f"Error: {result.message}"
+        elif call.name in ENTRY_TOOLS:
+            result_text, memory_content = apply_entry_operation(
+                self.session, call.name, result.data or {}
+            )
+            if not result_text.startswith("Error:"):
+                self.session.touch()
+            if memory_content is not None:
+                await on_event(MemorySaved(memory_content))
+        else:
+            result_text = result.message
         await on_event(
             ToolActivity(
                 name=call.name,
@@ -190,14 +257,17 @@ class ChatEngine:
 
     def _system_prompt(self) -> str:
         parts = [self.session.system_prompt.strip() or "You are a helpful AI companion."]
-        if self.session.character_notes:
-            notes = "\n".join(f"- {note}" for note in self.session.character_notes)
-            parts.append(
-                "Character notes (durable facts about the character(s) you play):\n" + notes
-            )
-        if self.session.memories:
-            memories = "\n".join(f"- {memory.content}" for memory in self.session.memories)
-            parts.append("Long-term memories:\n" + memories)
+        notes = format_entries_section(
+            "Character notes (durable facts about the character(s) you play):",
+            self.session.character_notes,
+        )
+        if notes:
+            parts.append(notes)
+        memories = format_entries_section(
+            "Long-term memories:", self.session.memories
+        )
+        if memories:
+            parts.append(memories)
         return "\n\n".join(parts)
 
     @staticmethod
@@ -240,7 +310,13 @@ class ChatEngine:
             return
         if not summary or any(memory.content == summary for memory in self.session.memories):
             return
-        self.session.memories.append(MemoryEntry(summary, source_indices=chunk))
+        title = unique_title(
+            SUMMARY_TITLE, [memory.title for memory in self.session.memories]
+        )
+        self.session.memories.append(
+            MemoryEntry(summary, source_indices=chunk, title=title)
+        )
+        self.session.touch()
         await on_event(MemorySaved(summary))
 
 

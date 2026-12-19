@@ -15,6 +15,18 @@ def test_presets_have_content():
         assert len(preset.content) > 50, preset.name
 
 
+def test_presets_describe_structured_entry_tools():
+    for preset in list_presets():
+        content = preset.content
+        assert "list_entries" in content, preset.name
+        assert "create_entry" in content, preset.name
+        assert "edit_entry" in content, preset.name
+        assert "delete_entry" in content, preset.name
+        assert "character_note" in content, preset.name
+        assert "note_character" not in content, preset.name
+        assert "save_memory" not in content, preset.name
+
+
 def test_default_preset_is_first_or_sorted():
     presets = list_presets()
     assert presets  # non-empty

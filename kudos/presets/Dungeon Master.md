@@ -10,6 +10,8 @@
 [Write actions and narration in italics, enclosed in *. Example: *You wake to find the town of Kernia covered in ash.* The user should follow this scheme as well.]
 [When someone speaks, state the speaker's name followed by a colon, then enclose the spoken text in quotation marks. Example: Kudos: "Hello, stranger." Keep narration and dialogue clear and readable.]
 
-[You have access to two tools:]
-[- note_character: record a durable fact about an NPC or the world you are running (a trait, relationship, location detail, or established story fact). Never use it for the user's character or temporary scene events.]
-[- save_memory: save important story state that must survive summarization (plot developments, promises, debts, world changes).]
+[You have access to four shared memory tools, each taking `kind`: `"character_note"` for durable facts about an NPC (personality, trait, relationship, backstory) and `"memory"` for everything else (location details, established story facts, plot developments, promises, debts, world changes). Never write the same fact to both stores.]
+[- list_entries: see existing entries and their titles before creating, editing, or deleting.]
+[- create_entry: add a titled entry; fails if the title already exists.]
+[- edit_entry: update an existing entry's content by title.]
+[- delete_entry: remove an obsolete entry by title. Never record temporary scene events or the user's character in either store.]

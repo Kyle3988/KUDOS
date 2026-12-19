@@ -235,6 +235,121 @@ async def test_narrator_creates_and_lists_personas():
     assert collector.of_type(MemorySaved) == []
 
 
+async def test_narrator_structured_entry_tools_scope_to_persona_or_session():
+    client = FakeClient()
+    client.queue_stream(
+        [
+            tool_delta(
+                "call_1",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Debt",
+                    "content": "Kevin owes the firm money.",
+                    "persona_id": "kevin",
+                },
+            ),
+            tool_delta(
+                "call_2",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "World",
+                    "content": "The dinner is at the rooftop.",
+                },
+                index=1,
+            ),
+            tool_delta(
+                "call_3",
+                "edit_entry",
+                {
+                    "kind": "character_note",
+                    "title": "debt",
+                    "content": "Kevin owes the firm a large sum.",
+                    "persona_id": "kevin",
+                },
+                index=2,
+            ),
+            tool_delta(
+                "call_4",
+                "list_entries",
+                {"kind": "character_note", "persona_id": "kevin"},
+                index=3,
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("The world settles.")])
+    session = make_scene_session()
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    kevin = session.persona_by_id("kevin")
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Debt", "Kevin owes the firm a large sum.")
+    ]
+    assert [(m.title, m.content) for m in session.memories] == [
+        ("World", "The dinner is at the rooftop.")
+    ]
+    assert session.character_notes == []
+    results = [m.content for m in session.messages if m.role == "tool"]
+    assert results[0] == "Created character note 'Debt'."
+    assert results[1] == "Created memory 'World'."
+    assert results[2] == "Updated character note 'Debt'."
+    assert "Debt: Kevin owes the firm a large sum." in results[3]
+    # Chat-level memory creation is announced; persona-scoped writes are not.
+    assert [event.content for event in collector.of_type(MemorySaved)] == [
+        "The dinner is at the rooftop."
+    ]
+    prompt = build_persona_prompt(session, kevin)
+    assert "- Debt: Kevin owes the firm a large sum." in prompt
+    assert "- World: The dinner is at the rooftop." in build_narrator_prompt(session)
+
+
+async def test_narrator_entry_tool_unknown_persona_is_an_error():
+    client = FakeClient()
+    client.queue_stream(
+        [
+            tool_delta(
+                "call_1",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Lost",
+                    "content": "Should not be stored.",
+                    "persona_id": "ghost",
+                },
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("No such persona.")])
+    session = make_scene_session()
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    assert session.memories == []
+    assert session.character_notes == []
+    result = next(m for m in session.messages if m.role == "tool")
+    assert result.content.startswith("Error: No persona 'ghost'")
+    activity = collector.of_type(ToolActivity)[0]
+    assert activity.result == result.content
+
+
+def test_persona_prompt_includes_titled_entries():
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    kevin.create_entry("character_note", "Allergy", "Allergic to shellfish.")
+    kevin.create_entry("memory", "Report", "Lost the quarterly report.")
+
+    prompt = build_persona_prompt(session, kevin)
+
+    assert "Your character notes:\n- Allergy: Allergic to shellfish." in prompt
+    assert "Your memories:\n- Report: Lost the quarterly report." in prompt
+
+
 async def test_deactivate_and_reactivate_keep_memories_and_notes():
     client = FakeClient()
     client.queue_stream(
@@ -258,7 +373,7 @@ async def test_deactivate_and_reactivate_keep_memories_and_notes():
     # (The intermediate deactivated state is proven by the tool results below:
     # the trigger between deactivation and reactivation failed because Kevin
     # was out of the scene.)
-    assert kevin.character_notes == ["Owes the firm money."]
+    assert [n.content for n in kevin.character_notes] == ["Owes the firm money."]
     assert [m.content for m in kevin.memories] == ["Signed the missing invoice."]
     results = [m for m in session.messages if m.role == "tool"]
     assert "now deactivated" in results[0].content
@@ -563,7 +678,7 @@ async def test_scene_round_trip_preserves_cast_and_attribution(tmp_path):
     assert len(loaded.personas) == 1
     restored = loaded.persona_by_id("kevin")
     assert restored.name == "Kevin"
-    assert restored.character_notes == ["Hates being late."]
+    assert [n.content for n in restored.character_notes] == ["Hates being late."]
     assert [m.content for m in restored.memories] == ["Forgot the rings."]
     # Speaker attribution survives the round trip.
     result = next(m for m in loaded.messages if m.role == "tool")

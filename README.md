@@ -17,11 +17,13 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
   reasoning stream appears in a collapsible **Thinking** block per turn. Field
   extraction is defensive across server naming differences
   (`reasoning` / `reasoning_content` / `thinking`).
-- **Tool calls with side effects** — the assistant can call:
-  - `note_character` — record durable character notes (personality, relationships)
-  - `save_memory` — store long-term memory the model can rely on later
+- **Structured notes & memories** — the assistant can call four shared tools
+  selected by `kind` (`character_note` vs `memory`) and `title`:
+  - `list_entries` — discover existing titled entries before acting
+  - `create_entry` — record durable character notes or long-term memories
+  - `edit_entry` / `delete_entry` — correct or remove entries by title
 - **Automatic memory** — when the conversation grows long, a background turn
-  summarizes older messages into durable memory so context stays small.
+  summarizes older messages into titled durable memory so context stays small.
 - **Presets** — bundled system-prompt templates (Kudos default, Dungeon Master,
   Spaceship AI, Potato Consultant). Editable per chat; edits never overwrite the
   bundled files.

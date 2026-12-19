@@ -1,10 +1,19 @@
 """Tool definitions and dispatch for the chat engine.
 
-V1.0.0 exposes seven tools:
+Structured entries live in two stores: **character notes** (durable facts that
+affect a character/persona) and **memories** (everything else). Four shared
+tools operate on both stores, selected by ``kind`` (``character_note`` or
+``memory``) and keyed by ``title``:
 
-- ``note_character`` / ``save_memory`` - the original 1:1 tools. Both accept
-  an optional ``persona_id`` in Scene chats so a persona can own its notes
-  and memories.
+- ``list_entries(kind)`` - discover existing titles/content before acting.
+- ``create_entry(kind, title, content)`` - create a new entry; existing titles
+  (matched case-insensitively after trimming/collapsing whitespace) are
+  rejected with a clear error directing the model to ``edit_entry``.
+- ``edit_entry(kind, title, content)`` - replace an existing entry's content.
+- ``delete_entry(kind, title)`` - delete an existing entry by title.
+
+Scene-mode cast tools are also defined here:
+
 - ``trigger_persona`` - the Narrator gives a persona the floor (optionally
   with direction); the engine waits for the persona's output.
 - ``create_persona`` / ``list_personas`` / ``deactivate_persona`` /
@@ -23,26 +32,72 @@ import json
 from dataclasses import dataclass, field
 from typing import Any
 
-TOOL_NOTE_CHARACTER = "note_character"
-TOOL_SAVE_MEMORY = "save_memory"
+from kudos.core.session import (
+    ENTRY_KIND_CHARACTER_NOTE,
+    ENTRY_KIND_MEMORY,
+    ENTRY_KINDS,
+)
+
+TOOL_LIST_ENTRIES = "list_entries"
+TOOL_CREATE_ENTRY = "create_entry"
+TOOL_EDIT_ENTRY = "edit_entry"
+TOOL_DELETE_ENTRY = "delete_entry"
 TOOL_TRIGGER_PERSONA = "trigger_persona"
 TOOL_CREATE_PERSONA = "create_persona"
 TOOL_LIST_PERSONAS = "list_personas"
 TOOL_DEACTIVATE_PERSONA = "deactivate_persona"
 TOOL_REACTIVATE_PERSONA = "reactivate_persona"
 
-TOOL_NAMES = (
-    TOOL_NOTE_CHARACTER,
-    TOOL_SAVE_MEMORY,
+ENTRY_TOOLS = (
+    TOOL_LIST_ENTRIES,
+    TOOL_CREATE_ENTRY,
+    TOOL_EDIT_ENTRY,
+    TOOL_DELETE_ENTRY,
+)
+
+SCENE_TOOLS = (
     TOOL_TRIGGER_PERSONA,
     TOOL_CREATE_PERSONA,
     TOOL_LIST_PERSONAS,
     TOOL_DEACTIVATE_PERSONA,
     TOOL_REACTIVATE_PERSONA,
 )
-
-SCENE_TOOLS = TOOL_NAMES[2:]
 """Tools that only make sense in Scene mode (Narrator-only)."""
+
+TOOL_NAMES = ENTRY_TOOLS + SCENE_TOOLS
+
+_KIND_DESCRIPTION = (
+    "Which store: 'character_note' for durable facts that affect a character "
+    "or persona (personality, preferences, relationships, backstory, "
+    "motivations, fears); 'memory' for everything else (plans, world/story "
+    "state, facts the user asked to remember). Never write the same fact to "
+    "both stores."
+)
+_TITLE_DESCRIPTION = (
+    "Short identifying title. Titles are trimmed, internal whitespace is "
+    "collapsed to single spaces, and matching is case-insensitive. Use "
+    "list_entries to discover existing titles before editing or deleting."
+)
+_CONTENT_DESCRIPTION = (
+    "The entry's content: concise, durable, and non-empty. Character-affecting "
+    "facts belong in character_note; all other facts belong in memory."
+)
+_PERSONA_ID_DESCRIPTION = (
+    "Optional Scene-mode persona id (or name) whose entries to use. Omit for "
+    "chat-level/shared entries. 1:1 chats ignore this field."
+)
+
+
+def _kind_property() -> dict[str, Any]:
+    return {
+        "type": "string",
+        "enum": list(ENTRY_KINDS),
+        "description": _KIND_DESCRIPTION,
+    }
+
+
+def _persona_id_property() -> dict[str, Any]:
+    return {"type": "string", "description": _PERSONA_ID_DESCRIPTION}
 
 
 @dataclass
@@ -58,62 +113,109 @@ def tool_schemas() -> list[dict[str, Any]]:
         {
             "type": "function",
             "function": {
-                "name": TOOL_NOTE_CHARACTER,
+                "name": TOOL_LIST_ENTRIES,
                 "description": (
-                    "Record a durable fact about the character(s) you are playing "
-                    "(personality trait, preference, relationship, backstory fact, "
-                    "motivation, or fear). Only for clearly new, lasting information. "
-                    "Never use it for the user's traits or temporary emotions. "
-                    "In a scene, pass persona_id to attach the note to a specific "
-                    "persona."
+                    "List all stored entries of one kind ('character_note' or "
+                    "'memory') with their titles and content. Use this to "
+                    "discover existing entries before creating, editing, or "
+                    "deleting so you do not duplicate or overwrite anything. "
+                    "Titles are matched case-insensitively."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "note": {
-                            "type": "string",
-                            "description": "One concise sentence describing the fact.",
-                        },
-                        "persona_id": {
-                            "type": "string",
-                            "description": (
-                                "Optional persona id the note belongs to "
-                                "(scene chats only)."
-                            ),
-                        },
+                        "kind": _kind_property(),
+                        "persona_id": _persona_id_property(),
                     },
-                    "required": ["note"],
+                    "required": ["kind"],
                 },
             },
         },
         {
             "type": "function",
             "function": {
-                "name": TOOL_SAVE_MEMORY,
+                "name": TOOL_CREATE_ENTRY,
                 "description": (
-                    "Save an important fact from the conversation into long-term "
-                    "memory (decisions, plans, established story state, things the "
-                    "user asked to remember). Older messages are summarized "
-                    "automatically; use this for things that must survive. "
-                    "In a scene, pass persona_id to store the memory with a "
-                    "specific persona."
+                    "Create a new titled entry in one store. Use kind "
+                    "'character_note' for facts that affect a character/persona "
+                    "(personality, preferences, relationships, backstory, "
+                    "motivations, fears) and kind 'memory' for everything else "
+                    "(plans, established world/story state, facts the user "
+                    "asked to remember). Never write the same fact to both. "
+                    "Fails with a clear error if an entry with that title "
+                    "already exists (matched case-insensitively after trimming "
+                    "and whitespace collapsing) - use edit_entry instead. "
+                    "Title and content are trimmed; both must be non-empty."
                 ),
                 "parameters": {
                     "type": "object",
                     "properties": {
+                        "kind": _kind_property(),
+                        "title": {
+                            "type": "string",
+                            "description": _TITLE_DESCRIPTION,
+                        },
                         "content": {
                             "type": "string",
-                            "description": "One concise sentence to remember.",
+                            "description": _CONTENT_DESCRIPTION,
                         },
-                        "persona_id": {
-                            "type": "string",
-                            "description": (
-                                "Optional persona id the memory belongs to "
-                                "(scene chats only)."
-                            ),
-                        },
+                        "persona_id": _persona_id_property(),
                     },
-                    "required": ["content"],
+                    "required": ["kind", "title", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_EDIT_ENTRY,
+                "description": (
+                    "Replace the content of an existing entry selected by kind "
+                    "and title. Titles are trimmed, internal whitespace is "
+                    "collapsed, and matching is case-insensitive. Fails with a "
+                    "clear error when no entry has that title; use "
+                    "list_entries to discover the available titles first."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": _kind_property(),
+                        "title": {
+                            "type": "string",
+                            "description": _TITLE_DESCRIPTION,
+                        },
+                        "content": {
+                            "type": "string",
+                            "description": _CONTENT_DESCRIPTION,
+                        },
+                        "persona_id": _persona_id_property(),
+                    },
+                    "required": ["kind", "title", "content"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": TOOL_DELETE_ENTRY,
+                "description": (
+                    "Delete an existing entry selected by kind and title. "
+                    "Titles are trimmed, internal whitespace is collapsed, and "
+                    "matching is case-insensitive. Fails with a clear error "
+                    "when no entry has that title; use list_entries to "
+                    "discover the available titles first."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "kind": _kind_property(),
+                        "title": {
+                            "type": "string",
+                            "description": _TITLE_DESCRIPTION,
+                        },
+                        "persona_id": _persona_id_property(),
+                    },
+                    "required": ["kind", "title"],
                 },
             },
         },
@@ -235,11 +337,52 @@ def tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
+def _normalize_kind(parsed: dict[str, Any]) -> tuple[str | None, str]:
+    raw_kind = parsed.get("kind")
+    if raw_kind is None or not str(raw_kind).strip():
+        return None, (
+            "Missing required argument: kind ('character_note' or 'memory')."
+        )
+    kind = str(raw_kind).strip().lower()
+    if kind not in ENTRY_KINDS:
+        return None, (
+            f"Invalid kind '{raw_kind}'. Use 'character_note' or 'memory'."
+        )
+    return kind, ""
+
+
+def _validate_entry_tool(name: str, parsed: dict[str, Any]) -> ToolResult:
+    kind, error = _normalize_kind(parsed)
+    if kind is None:
+        return ToolResult(False, error, parsed)
+    data: dict[str, Any] = dict(parsed)
+    data["kind"] = kind
+    if name != TOOL_LIST_ENTRIES:
+        title = " ".join(str(parsed.get("title") or "").split())
+        if not title:
+            return ToolResult(False, "Missing required argument: title.", parsed)
+        data["title"] = title
+    if name in (TOOL_CREATE_ENTRY, TOOL_EDIT_ENTRY):
+        content = str(parsed.get("content") or "").strip()
+        if not content:
+            return ToolResult(False, "Missing required argument: content.", parsed)
+        data["content"] = content
+    raw_persona = parsed.get("persona_id")
+    if raw_persona is not None:
+        persona_id = str(raw_persona).strip()
+        if persona_id:
+            data["persona_id"] = persona_id
+        else:
+            data.pop("persona_id", None)
+    return ToolResult(True, "Entry operation ready.", data)
+
+
 def execute_tool(name: str, arguments: str) -> ToolResult:
     """Validate and run a tool call. Returns the result plus parsed arguments.
 
-    Side effects (notes, memories, cast changes) are applied by the engine
-    based on `data`; this function itself is pure.
+    Side effects (entries, cast changes) are applied by the engine based on
+    `data`; this function itself is pure. Entry operations are additionally
+    checked against the target store by the engine (duplicate/missing titles).
     """
     try:
         parsed = json.loads(arguments) if arguments.strip() else {}
@@ -248,17 +391,8 @@ def execute_tool(name: str, arguments: str) -> ToolResult:
     if not isinstance(parsed, dict):
         return ToolResult(False, "Tool arguments must be a JSON object.", {})
 
-    if name == TOOL_NOTE_CHARACTER:
-        note = str(parsed.get("note") or "").strip()
-        if not note:
-            return ToolResult(False, "Missing required argument: note.", parsed)
-        return ToolResult(True, "Character note recorded.", parsed | {"note": note})
-
-    if name == TOOL_SAVE_MEMORY:
-        content = str(parsed.get("content") or "").strip()
-        if not content:
-            return ToolResult(False, "Missing required argument: content.", parsed)
-        return ToolResult(True, "Saved to long-term memory.", parsed | {"content": content})
+    if name in ENTRY_TOOLS:
+        return _validate_entry_tool(name, parsed)
 
     if name == TOOL_TRIGGER_PERSONA:
         persona_id = str(parsed.get("persona_id") or "").strip()

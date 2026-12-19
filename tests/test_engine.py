@@ -43,27 +43,33 @@ async def test_system_prompt_includes_notes_and_memories():
     client.queue_stream([ContentDelta("ok")])
     session = make_session()
     session.add_character_note("Kudos is cheeky.")
-    from kudos.core.session import MemoryEntry
-
-    session.memories.append(MemoryEntry("User likes tea.", [0]))
+    session.memories.append(MemoryEntry("User likes tea.", [0], title="Tea"))
     engine = ChatEngine(client, session)
 
     await engine.send("Hi", EventCollector())
 
     system = client.calls[0]["messages"][0]["content"]
-    assert "Kudos is cheeky." in system
-    assert "User likes tea." in system
+    assert "- Note 1: Kudos is cheeky." in system
+    assert "- Tea: User likes tea." in system
 
 
-async def test_tool_loop_note_character():
+async def test_tool_loop_create_character_note():
     client = FakeClient()
     from kudos.llm.events import ToolCallDelta
 
+    arguments = (
+        '{"kind": "character_note", "title": "Cheeky", '
+        '"content": "Kudos is cheeky."}'
+    )
     client.queue_stream(
         [
             ContentDelta("Sure!"),
-            ToolCallDelta(index=0, call_id="c1", name="note_character",
-                          arguments='{"note": "Kudos is cheeky."}'),
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=arguments,
+            ),
         ]
     )
     client.queue_stream([ContentDelta("Noted with a wink.")])
@@ -74,45 +80,202 @@ async def test_tool_loop_note_character():
     reply = await engine.send("Say something.", collector)
 
     assert reply == "Noted with a wink."
-    assert session.character_notes == ["Kudos is cheeky."]
+    assert [note.title for note in session.character_notes] == ["Cheeky"]
+    assert [note.content for note in session.character_notes] == ["Kudos is cheeky."]
     roles = [m.role for m in session.messages]
     assert roles == ["user", "assistant", "tool", "assistant"]
     tool_message = session.messages[2]
     assert tool_message.tool_call_id == "c1"
-    assert "recorded" in tool_message.content.lower()
+    assert tool_message.content == "Created character note 'Cheeky'."
     # Second stream call must include the assistant tool_calls + tool result.
     second_call_messages = client.calls[1]["messages"]
     assert any(m.get("role") == "assistant" and m.get("tool_calls") for m in second_call_messages)
     assert any(m.get("role") == "tool" for m in second_call_messages)
     activities = collector.of_type(ToolActivity)
-    assert activities and activities[0].name == "note_character"
+    assert activities and activities[0].name == "create_entry"
     # v0.3.0: the activity carries the full call payload for expandable UI.
     activity = activities[0]
     assert activity.call_id == "c1"
-    assert activity.arguments == '{"note": "Kudos is cheeky."}'
-    assert activity.result == "Character note recorded."
+    assert activity.arguments == arguments
+    assert activity.result == "Created character note 'Cheeky'."
     assert session.messages[2].content == activity.result
 
 
-async def test_tool_loop_save_memory():
+async def test_tool_loop_create_memory():
     client = FakeClient()
     from kudos.llm.events import ToolCallDelta
 
     client.queue_stream(
         [
-            ToolCallDelta(index=0, call_id="c1", name="save_memory",
-                          arguments='{"content": "The user hates Mondays."}'),
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=(
+                    '{"kind": "memory", "title": "Mondays", '
+                    '"content": "The user hates Mondays."}'
+                ),
+            ),
         ]
     )
     client.queue_stream([ContentDelta("Understood.")])
     session = make_session()
     engine = ChatEngine(client, session)
+    collector = EventCollector()
 
-    await engine.send("Remember this.", EventCollector())
+    await engine.send("Remember this.", collector)
 
     assert len(session.memories) == 1
+    assert session.memories[0].title == "Mondays"
     assert session.memories[0].content == "The user hates Mondays."
     assert session.memories[0].source_indices == []
+    assert [event.content for event in collector.of_type(MemorySaved)] == [
+        "The user hates Mondays."
+    ]
+
+
+async def test_structured_entry_list_edit_delete_round():
+    client = FakeClient()
+    from kudos.llm.events import ToolCallDelta
+
+    tool_calls = [
+        (
+            "c1",
+            "create_entry",
+            '{"kind": "character_note", "title": "Cheeky", '
+            '"content": "Kudos is cheeky."}',
+        ),
+        (
+            "c2",
+            "create_entry",
+            '{"kind": "memory", "title": "Tea", "content": "User likes tea."}',
+        ),
+        ("c3", "list_entries", '{"kind": "character_note"}'),
+        (
+            "c4",
+            "edit_entry",
+            '{"kind": "character_note", "title": " cheecky ", '
+            '"content": "x"}',
+        ),
+        (
+            "c5",
+            "edit_entry",
+            '{"kind": "character_note", "title": "CHEEKY", '
+            '"content": "Kudos is cheeky and kind."}',
+        ),
+        ("c6", "list_entries", '{"kind": "memory"}'),
+        ("c7", "delete_entry", '{"kind": "memory", "title": " tea "}'),
+        ("c8", "list_entries", '{"kind": "memory"}'),
+    ]
+    stream_events = [
+        ToolCallDelta(
+            index=index,
+            call_id=call_id,
+            name=name,
+            arguments=arguments,
+        )
+        for index, (call_id, name, arguments) in enumerate(tool_calls)
+    ]
+    client.queue_stream(stream_events)
+    client.queue_stream([ContentDelta("All done.")])
+    session = make_session()
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.send("Manage entries.", collector)
+
+    assert reply == "All done."
+    # c4 targeted a missing title and failed cleanly; c5 edited the real one
+    # case-insensitively. Memory c2 was created then deleted by c7.
+    assert [(n.title, n.content) for n in session.character_notes] == [
+        ("Cheeky", "Kudos is cheeky and kind.")
+    ]
+    assert session.memories == []
+    results = [m.content for m in session.messages if m.role == "tool"]
+    assert results[0] == "Created character note 'Cheeky'."
+    assert results[1] == "Created memory 'Tea'."
+    assert "Character note entries:" in results[2]
+    assert "Cheeky: Kudos is cheeky." in results[2]
+    assert results[3] == (
+        "Error: No character note titled 'cheecky'. "
+        "Use list_entries to see available titles."
+    )
+    assert results[4] == "Updated character note 'Cheeky'."
+    assert "Memory entries:" in results[5]
+    assert "Tea: User likes tea." in results[5]
+    assert results[6] == "Deleted memory 'Tea'."
+    assert results[7] == "No memory entries."
+    activities = collector.of_type(ToolActivity)
+    assert len(activities) == len(tool_calls)
+    assert [a.name for a in activities] == [name for _, name, _ in tool_calls]
+    assert activities[3].result.startswith("Error:")
+
+
+async def test_duplicate_title_is_rejected_without_overwrite():
+    client = FakeClient()
+    from kudos.llm.events import ToolCallDelta
+
+    session = make_session()
+    session.memories.append(MemoryEntry("The user likes tea.", [], title="Tea"))
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=(
+                    '{"kind": "memory", "title": " tea ", '
+                    '"content": "Replacement content."}'
+                ),
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("Already remembered.")])
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Hi", collector)
+
+    assert len(session.memories) == 1
+    assert session.memories[0].content == "The user likes tea."
+    result = collector.of_type(ToolActivity)[0].result
+    assert result.startswith("Error: A memory titled 'tea' already exists.")
+    assert "edit_entry" in result
+
+
+async def test_edit_and_delete_missing_title_return_errors():
+    client = FakeClient()
+    from kudos.llm.events import ToolCallDelta
+
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="edit_entry",
+                arguments=(
+                    '{"kind": "character_note", "title": "Missing", '
+                    '"content": "Nope."}'
+                ),
+            ),
+            ToolCallDelta(
+                index=1,
+                call_id="c2",
+                name="delete_entry",
+                arguments='{"kind": "memory", "title": "Missing"}',
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("Done.")])
+    session = make_session()
+    engine = ChatEngine(client, session)
+
+    await engine.send("Hi", EventCollector())
+
+    results = [m.content for m in session.messages if m.role == "tool"]
+    assert results[0].startswith("Error: No character note titled 'Missing'.")
+    assert results[1].startswith("Error: No memory titled 'Missing'.")
+    assert session.character_notes == [] and session.memories == []
 
 
 async def test_invalid_tool_arguments_are_reported_to_model():
@@ -120,7 +283,7 @@ async def test_invalid_tool_arguments_are_reported_to_model():
     from kudos.llm.events import ToolCallDelta
 
     client.queue_stream(
-        [ToolCallDelta(index=0, call_id="c1", name="note_character", arguments="{bad")]
+        [ToolCallDelta(index=0, call_id="c1", name="create_entry", arguments="{bad")]
     )
     client.queue_stream([ContentDelta("Let me retry properly.")])
     session = make_session()
@@ -140,7 +303,7 @@ async def test_tool_activity_carries_error_result():
     from kudos.llm.events import ToolCallDelta
 
     client.queue_stream(
-        [ToolCallDelta(index=0, call_id="c9", name="note_character", arguments="{bad")]
+        [ToolCallDelta(index=0, call_id="c9", name="create_entry", arguments="{bad")]
     )
     client.queue_stream([ContentDelta("Let me retry properly.")])
     session = make_session()
@@ -186,25 +349,6 @@ async def test_unknown_tool_activity_is_reported():
     assert session.messages[2].tool_call_id == "u1"
 
 
-async def test_duplicate_memory_not_stored_twice():
-    client = FakeClient()
-    from kudos.core.session import MemoryEntry
-    from kudos.llm.events import ToolCallDelta
-
-    session = make_session()
-    session.memories.append(MemoryEntry("The user likes tea.", []))
-    client.queue_stream(
-        [ToolCallDelta(index=0, call_id="c1", name="save_memory",
-                       arguments='{"content": "The user likes tea."}')]
-    )
-    client.queue_stream([ContentDelta("Already remembered.")])
-    engine = ChatEngine(client, session)
-
-    await engine.send("Hi", EventCollector())
-
-    assert len(session.memories) == 1
-
-
 async def test_auto_summarization_on_long_history():
     client = FakeClient()
     session = make_session()
@@ -223,6 +367,7 @@ async def test_auto_summarization_on_long_history():
     assert reply == "Continuing naturally."
     assert len(session.memories) == 1
     memory = session.memories[0]
+    assert memory.title == "Conversation summary"
     assert memory.content == "The user chatted about many things at length."
     assert memory.source_indices == list(range(6))  # default window: oldest 6
     assert collector.of_type(MemorySaved)
@@ -297,6 +442,7 @@ async def test_custom_threshold_and_window_compact_oldest_chunk():
 
     # 5 active messages > 4 -> oldest 2 compacted, current user kept verbatim.
     assert [m.source_indices for m in session.memories] == [[0, 1]]
+    assert session.memories[0].title == "Conversation summary"
     context = client.calls[1]["messages"]
     assert len(context) == 1 + 3
     assert [m["content"] for m in context[1:]] == [

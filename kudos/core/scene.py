@@ -30,8 +30,17 @@ from __future__ import annotations
 
 from typing import Any
 
-from kudos.core.engine import ChatEngine, EventCallback
-from kudos.core.session import ChatSession, MemoryEntry, Message, Persona, ToolCall
+from kudos.core.engine import ChatEngine, EventCallback, apply_entry_operation
+from kudos.core.session import (
+    ENTRY_KIND_CHARACTER_NOTE,
+    ENTRY_KIND_MEMORY,
+    ChatSession,
+    MemoryEntry,
+    Message,
+    Persona,
+    ToolCall,
+    format_entries_section,
+)
 from kudos.llm.client import OpenAICompatibleClient
 from kudos.llm.events import (
     ContentDelta,
@@ -43,12 +52,11 @@ from kudos.llm.events import (
     TurnDone,
 )
 from kudos.llm.tools import (
+    ENTRY_TOOLS,
     TOOL_CREATE_PERSONA,
     TOOL_DEACTIVATE_PERSONA,
     TOOL_LIST_PERSONAS,
-    TOOL_NOTE_CHARACTER,
     TOOL_REACTIVATE_PERSONA,
-    TOOL_SAVE_MEMORY,
     TOOL_TRIGGER_PERSONA,
     execute_tool,
     tool_schemas,
@@ -77,7 +85,7 @@ NARRATOR_INSTRUCTIONS = """## How to run the scene
 - **Building on replies:** Treat each `trigger_persona` result as canonical. Ground the next beat in what changed in the room, then decide whether another active persona should react or the floor belongs to the user.
 - **Silence is valid:** If a persona returns `[silent]`, do not invent a response or re-trigger them just to fill air. If all active personas are silent, advance the scene briefly and hand the turn to the user.
 - **Cast discipline:** Only `trigger_persona` on `ACTIVE` personas from the cast. Do not create personas for nameless background extras unless they step into an active role. Before calling `create_persona`, check `list_personas` to avoid duplicates (including `DEACTIVATED` characters, who should be restored with `reactivate_persona` to preserve history). Never delete personas; exit them with `deactivate_persona` and an in-world reason.
-- **Continuity & memory:** Record durable facts, not fleeting moods or play-by-play transcripts. Use `save_memory` for concrete events, promises, secrets, injuries, or shifts (with `persona_id` for personal memory, or chat-level for shared world state); use `note_character` for ongoing persona framing/relationships/arc notes.
+- **Continuity & memory:** Record durable facts, not fleeting moods or play-by-play transcripts. Split stores clearly: `kind="character_note"` holds facts that affect a character/persona (personality, preferences, relationships, backstory, motivations, fears); `kind="memory"` holds everything else (plans, shared world/story state, promises, secrets, injuries, facts the user asked to remember). Never write the same fact to both. Use `list_entries` to discover existing titles, then `create_entry` for new facts, `edit_entry` to correct stale content, and `delete_entry` to remove obsolete entries. In a scene, pass `persona_id` to scope an entry to a persona; omit it for shared chat-level knowledge.
 - **User interrupts:** If a user message arrives mid-exchange, treat it as an immediate in-world action. Resolve its consequences first—do not ignore it, speak for the user, or replay stale pre-interrupt plans.
 - **Diegetic voice:** Stay strictly in-world. Never mention tools, prompts, models, IDs, system states, or OOC meta-commentary.
 - **Ending your turn:** Only stop calling tools and deliver closing narration after all intended persona beats have resolved—and do so whenever the moment naturally invites the user's response.
@@ -105,12 +113,14 @@ def build_narrator_prompt(session: ChatSession) -> str:
     if session.personas:
         parts.append(_roster_section(session))
     parts.append(NARRATOR_INSTRUCTIONS)
-    if session.memories:
-        memories = "\n".join(f"- {memory.content}" for memory in session.memories)
-        parts.append("Long-term memories of the scene:\n" + memories)
-    if session.character_notes:
-        notes = "\n".join(f"- {note}" for note in session.character_notes)
-        parts.append("Character notes:\n" + notes)
+    memories = format_entries_section(
+        "Long-term memories of the scene:", session.memories
+    )
+    if memories:
+        parts.append(memories)
+    notes = format_entries_section("Character notes:", session.character_notes)
+    if notes:
+        parts.append(notes)
     if session.interruption_facts:
         facts = "\n".join(f"- {fact}" for fact in session.interruption_facts[-5:])
         parts.append(INTERRUPTION_INSTRUCTION.format(facts=facts))
@@ -147,12 +157,14 @@ def build_persona_prompt(session: ChatSession, persona: Persona) -> str:
     ]
     if persona.description:
         parts.append(f"About you: {persona.description}")
-    if persona.character_notes:
-        notes = "\n".join(f"- {note}" for note in persona.character_notes)
-        parts.append("Your character notes:\n" + notes)
-    if persona.memories:
-        memories = "\n".join(f"- {memory.content}" for memory in persona.memories)
-        parts.append("Your memories:\n" + memories)
+    notes = format_entries_section(
+        "Your character notes:", persona.character_notes
+    )
+    if notes:
+        parts.append(notes)
+    memories = format_entries_section("Your memories:", persona.memories)
+    if memories:
+        parts.append(memories)
     if session.interruption_facts:
         facts = "\n".join(f"- {fact}" for fact in session.interruption_facts[-5:])
         parts.append(
@@ -406,32 +418,28 @@ class SceneEngine(ChatEngine):
         """Apply one non-trigger tool's side effects.
 
         Returns ``(memory_to_announce, result_text_override)``: the memory is
-        a chat-level ``save_memory`` content to emit as ``MemorySaved``
-        (persona-level memories stay silent - the persona owns them), and the
-        override replaces the default result message with scene-aware text.
+        a chat-level memory content to emit as ``MemorySaved`` (persona-level
+        memories stay silent - the persona owns them), and the override
+        replaces the default result message with scene-aware text.
         """
-        if name == TOOL_NOTE_CHARACTER:
-            note = str(data.get("note", ""))
-            persona = self._resolve_persona(data.get("persona_id"))
-            if persona is not None:
-                persona.add_character_note(note)
+        if name in ENTRY_TOOLS:
+            raw_persona = str(data.get("persona_id") or "").strip()
+            if raw_persona:
+                persona = self._resolve_persona(raw_persona)
+                if persona is None:
+                    return None, (
+                        f"Error: No persona '{raw_persona}'. "
+                        "Use list_personas to see the cast."
+                    )
+                store: Any = persona
             else:
-                self.session.add_character_note(note)
-            self.session.touch()
-            return None, None
-        if name == TOOL_SAVE_MEMORY:
-            content = str(data.get("content", ""))
-            persona = self._resolve_persona(data.get("persona_id"))
-            if persona is not None:
-                persona.add_memory(MemoryEntry(content))
-                return None, None
-            if content and all(
-                memory.content != content for memory in self.session.memories
-            ):
-                self.session.memories.append(MemoryEntry(content))
+                store = self.session
+            result_text, memory_content = apply_entry_operation(store, name, data)
+            if not result_text.startswith("Error:"):
                 self.session.touch()
-                return content, None
-            return None, None
+            if memory_content is not None and store is self.session:
+                return memory_content, result_text
+            return None, result_text
         if name == TOOL_LIST_PERSONAS:
             if not self.session.personas:
                 return None, "The cast is empty. Use create_persona to add someone."

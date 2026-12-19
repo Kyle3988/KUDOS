@@ -34,6 +34,11 @@ FLUSH_INTERVAL = 0.2
 # Human-readable collapsed titles for known tools; any other (present or
 # future) tool falls back to "Used tool: <name>".
 TOOL_SUMMARY_TITLES = {
+    "list_entries": "Entries listed",
+    "create_entry": "Entry created",
+    "edit_entry": "Entry updated",
+    "delete_entry": "Entry deleted",
+    # Legacy tool names remain readable in older saved chats.
     "note_character": "Character note recorded",
     "save_memory": "Memory saved",
     "trigger_persona": "Persona given the floor",

@@ -390,8 +390,11 @@ async def test_tool_activity_shown_in_transcript(app):
             ToolCallDelta(
                 index=0,
                 call_id="c1",
-                name="note_character",
-                arguments='{"note": "Kudos likes tea."}',
+                name="create_entry",
+                arguments=(
+                    '{"kind": "character_note", "title": "Tea", '
+                    '"content": "Kudos likes tea."}'
+                ),
             )
         ]
     )
@@ -406,12 +409,14 @@ async def test_tool_activity_shown_in_transcript(app):
         done = await wait_until(lambda: not app.screen._generating, pilot)
         assert done
 
-        assert session.character_notes == ["Kudos likes tea."]
+        assert [(n.title, n.content) for n in session.character_notes] == [
+            ("Tea", "Kudos likes tea.")
+        ]
         # v0.3.0: the tool call is a collapsed Collapsible, not a flat line.
         entries = list(app.screen.query("#chat-container Collapsible"))
         assert len(entries) == 1
         entry = entries[0]
-        assert entry.title == "Character note recorded"
+        assert entry.title == "Entry created"
         assert entry.collapsed
         # Expanding reveals the exact recorded note and the result.
         entry.collapsed = False
@@ -419,15 +424,15 @@ async def test_tool_activity_shown_in_transcript(app):
         from textual.widgets import Static
 
         text = str(app.screen.query_one(".tool-body", Static).render())
-        assert "Tool: note_character" in text
+        assert "Tool: create_entry" in text
         assert "Kudos likes tea." in text
-        assert "Character note recorded." in text
+        assert "Created character note 'Tea'." in text
         # The old flat live rendering is gone.
         system_texts = [
             str(getattr(w, "_markdown", ""))
             for w in app.screen.query("#chat-container Markdown")
         ]
-        assert not any("note_character" in t for t in system_texts)
+        assert not any("create_entry" in t for t in system_texts)
 
 
 def test_format_tool_arguments_variants():
@@ -458,12 +463,15 @@ async def test_tool_entry_reload_parity(app):
             tool_calls=[
                 ToolCall(
                     id="c1",
-                    name="note_character",
-                    arguments='{"note": "Kudos likes tea."}',
+                    name="create_entry",
+                    arguments=(
+                        '{"kind": "character_note", "title": "Tea", '
+                        '"content": "Kudos likes tea."}'
+                    ),
                 )
             ],
         ),
-        Message("tool", "Character note recorded.", tool_call_id="c1"),
+        Message("tool", "Created character note 'Tea'.", tool_call_id="c1"),
         Message("assistant", "Done!"),
     ]
     # Full disk round-trip: save, load, render.
@@ -478,13 +486,13 @@ async def test_tool_entry_reload_parity(app):
         entries = list(app.screen.query("#chat-container Collapsible"))
         assert len(entries) == 1
         entry = entries[0]
-        assert entry.title == "Character note recorded"
+        assert entry.title == "Entry created"
         assert entry.collapsed
         entry.collapsed = False
         await pilot.pause()
         text = str(app.screen.query_one(".tool-body", Static).render())
         assert "Kudos likes tea." in text
-        assert "Character note recorded." in text
+        assert "Created character note 'Tea'." in text
         # Assistant content still renders around the tool entry…
         contents = [
             str(getattr(w, "_markdown", ""))
@@ -536,7 +544,11 @@ async def test_invalid_tool_arguments_error_is_expanded(app):
     session = ChatSession(title="Bad args", system_prompt="You are Kudos.")
     client = FakeClient()
     client.queue_stream(
-        [ToolCallDelta(index=0, call_id="c1", name="save_memory", arguments="{not json")]
+        [
+            ToolCallDelta(
+                index=0, call_id="c1", name="create_entry", arguments="{not json"
+            )
+        ]
     )
     client.queue_stream([ContentDelta("Let me redo that.")])
     engine = ChatEngine(client, session)

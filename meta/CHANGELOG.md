@@ -3,6 +3,44 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.4.0 — 2026-12-19
+
+Feature release: structured, editable titled character notes and memories.
+
+- Replaced the two append-only tools (`note_character`, `save_memory`) with
+  four shared structured-entry tools selected by `kind` (`character_note` or
+  `memory`) and keyed by `title`:
+  - `list_entries(kind)` — discover titles/content before acting
+  - `create_entry(kind, title, content)` — create a new entry; duplicate
+    titles (trimmed, whitespace-collapsed, case-insensitive) are rejected with
+    an error directing the model to `edit_entry`
+  - `edit_entry(kind, title, content)` — update an existing entry's content
+  - `delete_entry(kind, title)` — remove an existing entry
+  Missing/invalid `kind`, empty titles/content, and unknown titles return
+  clear tool errors. Optional `persona_id` remains available in Scene mode to
+  scope entries to a persona; unknown personas error instead of silently
+  falling back.
+- Character notes and memories are now persisted as titled entries
+  (`CharacterNote(title, content)` and `MemoryEntry(title, content,
+  source_indices, created_at)`). Legacy saved chats with string
+  `character_notes` and title-less memories load safely with generated
+  `Note N` / `Memory N` titles preserving content; writes use the new shape.
+- Auto-summarization writes memories titled `Conversation summary`
+  (numbered when repeated) while keeping `source_indices` compaction intact.
+- System prompts render entries as `- Title: content` grouped under character
+  notes and long-term memories for both 1:1 and Scene prompts. Updated all
+  bundled presets, Scene Narrator instructions, and README guidance to direct
+  character-affecting facts to character notes and everything else to
+  memories without duplicating facts across stores.
+- Tool result messages and expandable UI entries reflect created/updated/
+  deleted/listed actions (new summary titles for the four entry tools; legacy
+  names still render in old chats).
+- Tests cover validation and schemas, all four operations, duplicate/missing
+  errors, legacy chat/persona migration, storage round-trips, title rendering,
+  auto-summary titles, Scene scoping, preset guidance, and live/reload UI.
+  Full suite green (165 passed).
+- Plan: [meta/plans/2026-12-18_v1.4.0-structured-notes-memories.md](plans/2026-12-18_v1.4.0-structured-notes-memories.md)
+
 ## v1.3.0 — 2026-12-19
 
 Feature release: store user data in OS per-user directories with legacy migration.
