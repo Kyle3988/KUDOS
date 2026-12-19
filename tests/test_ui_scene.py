@@ -9,13 +9,15 @@ from typing import Any
 
 from textual.widgets import Collapsible, Input, Markdown, Select, Static, TextArea
 
-from kudos.config import Settings
+from kudos.config import ScenePersona, Settings
 from kudos.core.scene import INTERRUPTION_FACT, SILENCE_MARKER, SceneEngine
-from kudos.core.session import MODE_SCENE, ChatSession, Message, ToolCall
+from kudos.core.session import MODE_CHAT, MODE_SCENE, ChatSession, Message, ToolCall
 from kudos.llm.events import ContentDelta, ToolCallDelta
 from kudos.ui.screens.chat_screen import ChatScreen
 from kudos.ui.screens.menu_screen import MenuScreen
-from kudos.ui.screens.setup_screen import SceneEditorDialog, SetupScreen
+from kudos.ui.screens.scene_editor_screen import SceneEditorScreen
+from kudos.ui.screens.settings_screen import SettingsScreen
+from kudos.ui.screens.setup_screen import SetupScreen
 from tests.conftest import FakeClient
 from tests.test_ui import KudosTestApp, wait_until
 
@@ -82,46 +84,128 @@ def markdown_sources(screen: ChatScreen, selector: str) -> list[str]:
     ]
 
 
-# -- setup: the scene editor ------------------------------------------------------
+# -- settings: the scene editor page ------------------------------------------------
 
 
-async def test_setup_scene_mode_swaps_in_the_scene_editor(app):
+async def test_settings_scene_editor_saves_scene_config(app, monkeypatch):
+    """The page under Settings saves prompt, mode, and personas."""
+    import kudos.ui.app as app_module
+
+    saved: list[Settings] = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
     app.settings = Settings()
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        await pilot.click("#scene-editor-btn")
+        assert await wait_until(lambda: isinstance(app.screen, SceneEditorScreen), pilot)
+
+        editor = app.screen
+        # 1:1 is the default: the persona section is hidden.
+        assert editor.query_one("#scene-mode-select", Select).value == MODE_CHAT
+        assert not editor.query_one("#persona-section").display
+        # Switching to Scene reveals the persona add/list section.
+        editor.query_one("#scene-mode-select", Select).value = MODE_SCENE
+        await pilot.pause()
+        assert editor.query_one("#persona-section").display
+
+        editor.query_one("#scene-editor-prompt", TextArea).load_text(
+            "A rooftop party in the rain."
+        )
+        editor.query_one("#persona-name", Input).value = "Maya"
+        editor.query_one("#persona-description", Input).value = "A sharp-tongued journalist."
+        await pilot.click("#persona-add-btn")
+        await pilot.pause()
+        cast = str(editor.query_one("#persona-list", Static).render())
+        assert "Maya" in cast and "sharp-tongued journalist" in cast
+
+        await pilot.click("#scene-save-btn")
+        await pilot.pause()
+        assert len(saved) == 1
+        assert app.settings.mode == MODE_SCENE
+        assert app.settings.scene_prompt == "A rooftop party in the rain."
+        assert app.settings.scene_personas == [
+            ScenePersona("Maya", "A sharp-tongued journalist.")
+        ]
+
+
+async def test_scene_editor_saves_in_11_mode_preserving_personas(app, monkeypatch):
+    """Saving works in 1:1 mode too; hidden personas are preserved."""
+    import kudos.ui.app as app_module
+
+    saved: list[Settings] = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(
+        mode=MODE_SCENE,
+        scene_prompt="Old prompt.",
+        scene_personas=[ScenePersona("Kevin", "A nervous accountant.")],
+    )
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        await pilot.click("#scene-editor-btn")
+        assert await wait_until(lambda: isinstance(app.screen, SceneEditorScreen), pilot)
+
+        editor = app.screen
+        assert editor.query_one("#persona-section").display
+        assert "Kevin" in str(editor.query_one("#persona-list", Static).render())
+        # Toggle to 1:1 and save without touching the hidden cast.
+        editor.query_one("#scene-mode-select", Select).value = MODE_CHAT
+        await pilot.pause()
+        assert not editor.query_one("#persona-section").display
+        editor.query_one("#scene-editor-prompt", TextArea).load_text(
+            "You are a helpful companion."
+        )
+        await pilot.click("#scene-save-btn")
+        await pilot.pause()
+        assert len(saved) == 1
+        assert app.settings.mode == MODE_CHAT
+        assert app.settings.scene_prompt == "You are a helpful companion."
+        assert app.settings.scene_personas == [
+            ScenePersona("Kevin", "A nervous accountant.")
+        ]
+
+
+async def test_settings_save_preserves_scene_config(app, monkeypatch):
+    """Saving endpoint/model fields must not wipe the scene template."""
+    import kudos.ui.app as app_module
+
+    saved: list[Settings] = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(
+        mode=MODE_SCENE,
+        scene_prompt="Scene prompt.",
+        scene_personas=[ScenePersona("Maya", "A journalist.")],
+    )
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        app.screen.query_one("#model", Input).value = "new-model"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert len(saved) == 1
+        assert app.settings.model == "new-model"
+        assert app.settings.mode == MODE_SCENE
+        assert app.settings.scene_prompt == "Scene prompt."
+        assert app.settings.scene_personas == [ScenePersona("Maya", "A journalist.")]
+
+
+# -- setup follows the saved scene config -----------------------------------------
+
+
+async def test_setup_follows_saved_scene_config(app):
+    app.settings = Settings(
+        mode=MODE_SCENE,
+        scene_prompt="A rooftop party in the rain.",
+        scene_personas=[ScenePersona("Maya", "A sharp-tongued journalist.")],
+    )
     async with app.run_test() as pilot:
         await pilot.click("#new-chat")
         assert isinstance(app.screen, SetupScreen)
-        # 1:1 mode is the default: prompt widgets visible, scene button hidden.
-        assert app.screen.query_one("#prompt-section").display
-        assert not app.screen.query_one("#scene-settings-btn").display
-
-        app.screen.query_one("#mode-select", Select).value = MODE_SCENE
-        await pilot.pause()
+        # Scene mode hides the 1:1 prompt widgets and shows a scene summary.
         assert not app.screen.query_one("#prompt-section").display
-        assert app.screen.query_one("#scene-settings-btn").display
+        assert app.screen.query_one("#scene-summary").display
 
-
-async def test_scene_editor_creates_cast_and_prompt(app):
-    app.settings = Settings()
-    async with app.run_test() as pilot:
-        await pilot.click("#new-chat")
-        app.screen.query_one("#mode-select", Select).value = MODE_SCENE
-        await pilot.pause()
-        await pilot.click("#scene-settings-btn")
-        assert await wait_until(lambda: isinstance(app.screen, SceneEditorDialog), pilot)
-
-        dialog = app.screen
-        dialog.query_one("#scene-prompt", TextArea).load_text("A rooftop party in the rain.")
-        dialog.query_one("#persona-name", Input).value = "Maya"
-        dialog.query_one("#persona-description", Input).value = "A sharp-tongued journalist."
-        await pilot.click("#persona-add-btn")
-        await pilot.pause()
-        # The cast list shows the new persona with its description.
-        cast = str(dialog.query_one("#persona-list", Static).render())
-        assert "Maya" in cast and "sharp-tongued journalist" in cast
-
-        await pilot.click("#scene-done")
-        assert await wait_until(lambda: isinstance(app.screen, SetupScreen), pilot)
-        # The edited draft is kept; starting produces a scene chat.
         app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
         app.screen.query_one("#model", Input).value = "test-model"
         await pilot.click("#start-btn")
@@ -132,25 +216,45 @@ async def test_scene_editor_creates_cast_and_prompt(app):
         assert screen.session.scene_prompt == "A rooftop party in the rain."
         maya = screen.session.persona_by_id("maya")
         assert maya is not None and maya.name == "Maya"
-        kevin = screen.session.persona_by_id("kevin")
-        assert kevin is None  # only the upfront cast; the Narrator adds more later
+        assert screen.session.persona_by_id("kevin") is None
 
 
-async def test_scene_editor_cancel_discards_changes(app):
-    app.settings = Settings()
+async def test_setup_11_mode_uses_saved_system_prompt(app):
+    app.settings = Settings(mode=MODE_CHAT, scene_prompt="Saved companion prompt.")
     async with app.run_test() as pilot:
         await pilot.click("#new-chat")
-        app.screen.query_one("#mode-select", Select).value = MODE_SCENE
+        assert isinstance(app.screen, SetupScreen)
+        assert app.screen.query_one("#prompt-section").display
+        assert not app.screen.query_one("#scene-summary").display
+        assert app.screen.query_one("#prompt-area", TextArea).text.strip() == (
+            "Saved companion prompt."
+        )
+        assert app.screen.query_one("#preset-select", Select).value == "Custom"
+
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        screen = app.screen
+        assert not isinstance(screen.engine, SceneEngine)
+        assert screen.session.mode == MODE_CHAT
+        assert screen.session.system_prompt == "Saved companion prompt."
+
+
+async def test_scene_chat_manual_save_persists_scene(app):
+    """Scene chats save like 1:1 chats, keeping mode, prompt, and cast."""
+    session = make_scene_session("Saved scene")
+    session.scene_prompt = "Rain on the glass."
+    engine = SceneEngine(FakeClient(), session)
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
         await pilot.pause()
-        await pilot.click("#scene-settings-btn")
-        assert await wait_until(lambda: isinstance(app.screen, SceneEditorDialog), pilot)
-        dialog = app.screen
-        dialog.query_one("#persona-name", Input).value = "Ghost"
-        await pilot.click("#persona-add-btn")
+        await pilot.click("#save-chat")
         await pilot.pause()
-        await pilot.press("escape")  # cancel discards the draft
-        assert await wait_until(lambda: isinstance(app.screen, SetupScreen), pilot)
-        assert app.screen._scene_draft.personas == []
+        loaded = app.storage.load(session.chat_id)
+        assert loaded.is_scene()
+        assert loaded.scene_prompt == "Rain on the glass."
+        assert loaded.persona_by_id("kevin") is not None
 
 
 # -- live streaming: speaker attribution --------------------------------------------

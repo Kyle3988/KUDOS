@@ -3,6 +3,37 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.0.3 — 2026-12-19
+
+Patch release: the scene editor is now a page under Settings and persists.
+
+- The v1.0.0 scene editor lived in the New Chat setup flow as a modal dialog
+  gated by selecting Scene mode, and its draft was discarded when leaving
+  setup. Per the clarified design it is now its own **SceneEditorScreen**
+  reachable from Settings via a "Scene editor…" button.
+- The page edits one **system prompt**, a **Conversation mode** toggle (1:1
+  chat / Scene), and a **Personas** section visible only in Scene mode (cast
+  list + add name/description). **Save works in both modes**; hidden personas
+  are preserved when saving in 1:1 mode. Back/Escape returns to Settings.
+- Scene configuration is persisted in `settings.json` (`mode`, `scene_prompt`,
+  `scene_personas` as name/description entries). Loading is defensive: older
+  files get defaults, invalid modes fall back to 1:1, malformed persona entries
+  are skipped.
+- Settings saves use `dataclasses.replace` so saving endpoint/model/prompt does
+  not wipe the saved scene configuration.
+- SetupScreen no longer has the mode dropdown, scene settings button, or
+  in-memory draft. New chats follow the saved configuration: Scene mode hides
+  the 1:1 prompt widgets, shows a scene summary, and starts a `SceneEngine`
+  chat with the saved scene prompt and a fresh copy of the saved personas;
+  1:1 mode keeps the preset/prompt flow seeded from the saved system prompt
+  when set.
+- Saving chats is unchanged and works for both 1:1 and Scene chats.
+- Tests: config defaults/round-trip/defensive loading, Settings scene editor
+  flow (saves in Scene and 1:1 modes, persona visibility, settings
+  preservation), Setup following saved config in both modes, and scene chat
+  manual save. Full suite green (133 passed).
+- Plan: [meta/plans/2026-12-19_v1.0.3-scene-editor-under-settings.md](plans/2026-12-19_v1.0.3-scene-editor-under-settings.md)
+
 ## v1.0.2 — 2026-12-19
 
 Patch release: scene prompt formatting and structural prompt tests.

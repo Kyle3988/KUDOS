@@ -10,8 +10,11 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import Any
+
+from kudos.core.session import MODE_CHAT, MODE_SCENE
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 SETTINGS_PATH = PROJECT_ROOT / "settings.json"
@@ -23,6 +26,26 @@ DEFAULT_PROMPT = "Kudos default"
 
 CUSTOM_PROMPT = "custom"
 """Sentinel default_prompt value: use the free-text default_prompt_text."""
+
+
+@dataclass
+class ScenePersona:
+    """A persona configured up front in the Settings scene editor."""
+
+    name: str = ""
+    description: str = ""
+
+    def to_dict(self) -> dict[str, str]:
+        return {"name": self.name, "description": self.description}
+
+    @classmethod
+    def from_dict(cls, data: Any) -> ScenePersona | None:
+        if not isinstance(data, dict):
+            return None
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return None
+        return cls(name=name, description=str(data.get("description") or "").strip())
 
 
 @dataclass
@@ -43,14 +66,23 @@ class Settings:
     default_prompt_text: str = ""
     """Free-text system prompt used when default_prompt is CUSTOM_PROMPT."""
 
+    mode: str = MODE_CHAT
+    """Default conversation mode for new chats: MODE_CHAT or MODE_SCENE."""
+
+    scene_prompt: str = ""
+    """System prompt from the Settings scene editor; used for new chats."""
+
+    scene_personas: list[ScenePersona] = field(default_factory=list)
+    """Persona cast configured in the Settings scene editor (Scene mode)."""
+
     def normalized_endpoint(self) -> str:
         return self.endpoint.strip().rstrip("/")
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: dict) -> Settings:
+    def from_dict(cls, data: dict[str, Any]) -> Settings:
         default_prompt = str(data.get("default_prompt") or DEFAULT_PROMPT)
         prompt_text = str(data.get("default_prompt_text") or "")
         # v0.1.x persisted the default prompt as free text in `system_prompt`;
@@ -58,12 +90,25 @@ class Settings:
         if "default_prompt" not in data and str(data.get("system_prompt") or ""):
             default_prompt = CUSTOM_PROMPT
             prompt_text = str(data["system_prompt"])
+        mode = str(data.get("mode") or MODE_CHAT)
+        if mode not in (MODE_CHAT, MODE_SCENE):
+            mode = MODE_CHAT
+        personas: list[ScenePersona] = []
+        raw_personas = data.get("scene_personas")
+        if isinstance(raw_personas, list):
+            for item in raw_personas:
+                persona = ScenePersona.from_dict(item)
+                if persona is not None:
+                    personas.append(persona)
         return cls(
             endpoint=str(data.get("endpoint") or DEFAULT_ENDPOINT),
             model=str(data.get("model") or DEFAULT_MODEL),
             api_key=str(data.get("api_key") or ""),
             default_prompt=default_prompt,
             default_prompt_text=prompt_text,
+            mode=mode,
+            scene_prompt=str(data.get("scene_prompt") or ""),
+            scene_personas=personas,
         )
 
 

@@ -5,10 +5,12 @@ from kudos.config import (
     DEFAULT_ENDPOINT,
     DEFAULT_MODEL,
     DEFAULT_PROMPT,
+    ScenePersona,
     Settings,
     load_settings,
     save_settings,
 )
+from kudos.core.session import MODE_CHAT, MODE_SCENE
 
 
 def test_defaults():
@@ -19,6 +21,9 @@ def test_defaults():
     assert settings.default_prompt == DEFAULT_PROMPT
     assert settings.default_prompt == "Kudos default"
     assert settings.default_prompt_text == ""
+    assert settings.mode == MODE_CHAT
+    assert settings.scene_prompt == ""
+    assert settings.scene_personas == []
 
 
 def test_roundtrip(tmp_path):
@@ -29,11 +34,61 @@ def test_roundtrip(tmp_path):
         api_key="secret",
         default_prompt=CUSTOM_PROMPT,
         default_prompt_text="You are a test.",
+        mode=MODE_SCENE,
+        scene_prompt="A rainy rooftop.",
+        scene_personas=[
+            ScenePersona("Maya", "A sharp-tongued journalist."),
+            ScenePersona("Kevin", ""),
+        ],
     )
     save_settings(settings, path)
     loaded = load_settings(path)
     assert loaded == settings
     assert path.read_text(encoding="utf-8")  # file exists and is readable
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["mode"] == MODE_SCENE
+    assert data["scene_personas"][0]["name"] == "Maya"
+
+
+def test_scene_fields_default_when_absent():
+    """v1.0.2 settings files load with defaults for the new scene fields."""
+    settings = Settings.from_dict(
+        {"endpoint": "http://x/v1", "model": "llama3", "default_prompt": "Kudos default"}
+    )
+    assert settings.mode == MODE_CHAT
+    assert settings.scene_prompt == ""
+    assert settings.scene_personas == []
+
+
+def test_invalid_scene_mode_falls_back_to_chat():
+    settings = Settings.from_dict({"mode": "something-else"})
+    assert settings.mode == MODE_CHAT
+
+
+def test_malformed_scene_personas_are_skipped():
+    settings = Settings.from_dict(
+        {
+            "mode": MODE_SCENE,
+            "scene_personas": [
+                {"name": "Maya", "description": "A journalist."},
+                {"name": "  ", "description": "No name."},
+                {"description": "Also no name."},
+                "not a dict",
+                None,
+                {"name": "Kevin"},
+            ],
+        }
+    )
+    assert settings.mode == MODE_SCENE
+    assert settings.scene_personas == [
+        ScenePersona("Maya", "A journalist."),
+        ScenePersona("Kevin", ""),
+    ]
+
+
+def test_non_list_scene_personas_falls_back_to_empty():
+    settings = Settings.from_dict({"scene_personas": "corrupt"})
+    assert settings.scene_personas == []
 
 
 def test_missing_file_falls_back_to_defaults(tmp_path):

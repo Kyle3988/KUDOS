@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, TextArea
 
-from kudos.config import CUSTOM_PROMPT, DEFAULT_PROMPT, Settings
+from kudos.config import CUSTOM_PROMPT, DEFAULT_PROMPT
 from kudos.core.presets import list_presets
 from kudos.core.prompts import list_prompts
+from kudos.ui.screens.scene_editor_screen import SceneEditorScreen
 
 
 class SettingsScreen(Screen):
@@ -76,6 +79,7 @@ class SettingsScreen(Screen):
                 )
                 yield TextArea(id="settings-prompt")
             with Horizontal(id="settings-buttons"):
+                yield Button("Scene editor…", id="scene-editor-btn")
                 yield Button("Save", variant="success", id="save-btn")
                 yield Button("Back", id="back-btn")
         yield Footer()
@@ -122,7 +126,8 @@ class SettingsScreen(Screen):
             if not isinstance(prompt_value, str):
                 self.app.notify("Choose a default prompt.", severity="error")
                 return
-            settings = Settings(
+            settings = replace(
+                self.app.settings,
                 endpoint=self.query_one("#endpoint", Input).value.strip(),
                 model=self.query_one("#model", Input).value.strip(),
                 api_key=self.query_one("#api-key", Input).value,
@@ -138,5 +143,7 @@ class SettingsScreen(Screen):
                 return
             self.app.update_settings(settings)
             self.app.notify("Settings saved.", severity="information")
+        elif event.button.id == "scene-editor-btn":
+            self.app.push_screen(SceneEditorScreen())
         elif event.button.id == "back-btn":
             self.app.pop_screen()
