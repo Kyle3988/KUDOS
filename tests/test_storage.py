@@ -1,6 +1,12 @@
 import json
 
-from kudos.core.session import ChatSession, MemoryEntry, Message, ToolCall
+from kudos.core.session import (
+    ChatSession,
+    MemoryEntry,
+    Message,
+    ToolCall,
+    ToolEvent,
+)
 from kudos.core.storage import ChatStorage
 
 
@@ -199,6 +205,72 @@ def test_tool_call_message_persists(tmp_path):
     call = loaded.messages[2].tool_calls[0]
     assert (call.id, call.name, call.arguments) == ("c1", "note_character", '{"note": "x"}')
     assert loaded.messages[3].tool_call_id == "c1"
+
+
+def test_tool_event_metadata_roundtrip_and_api_exclusion(tmp_path):
+    storage = ChatStorage(tmp_path / "chats")
+    chat = make_chat()
+    trigger_result = Message(
+        "tool",
+        "I owe the firm money.",
+        tool_call_id="c1",
+        speaker="kevin",
+        tool_events=[
+            ToolEvent(
+                name="create_entry",
+                call_id="p1",
+                arguments=(
+                    '{"kind": "character_note", "title": "Debt", '
+                    '"content": "Kevin owes the firm money."}'
+                ),
+                result="Created character note 'Debt'.",
+            )
+        ],
+    )
+    chat.messages.append(trigger_result)
+    storage.save(chat)
+
+    loaded = storage.load(chat.chat_id)
+    message = loaded.messages[-1]
+    assert message.speaker == "kevin"
+    assert [(e.name, e.call_id, e.result) for e in message.tool_events] == [
+        ("create_entry", "p1", "Created character note 'Debt'.")
+    ]
+    assert "Kevin owes the firm money." in message.tool_events[0].arguments
+    # API request messages stay protocol-only: no speaker/tool-event metadata.
+    assert message.to_api_message() == {
+        "role": "tool",
+        "content": "I owe the firm money.",
+        "tool_call_id": "c1",
+    }
+    # Empty tool_events are not serialized at all.
+    assert "tool_events" not in Message("tool", "ok", tool_call_id="c2").to_dict()
+
+
+def test_message_tool_events_legacy_and_malformed_shapes():
+    legacy = Message.from_dict(
+        {"role": "tool", "content": "ok", "tool_call_id": "c1", "speaker": "kevin"}
+    )
+    assert legacy.tool_events == []
+    bad_container = Message.from_dict(
+        {"role": "tool", "content": "ok", "tool_events": "not a list"}
+    )
+    assert bad_container.tool_events == []
+    mixed = Message.from_dict(
+        {
+            "role": "tool",
+            "content": "ok",
+            "tool_events": [
+                None,
+                "ignore me",
+                {"name": "list_entries", "result": "No memory entries."},
+            ],
+        }
+    )
+    assert [(e.name, e.result) for e in mixed.tool_events] == [
+        ("list_entries", "No memory entries.")
+    ]
+    assert mixed.tool_events[0].arguments == ""
 
 
 def test_no_tmp_files_left_behind(tmp_path):

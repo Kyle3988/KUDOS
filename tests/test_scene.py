@@ -9,6 +9,7 @@ from kudos.core.engine import ChatEngine, create_engine
 from kudos.core.scene import (
     DEFAULT_NARRATOR_PROMPT,
     INTERRUPTION_FACT,
+    MAX_PERSONA_TOOL_ROUNDS,
     MAX_SCENE_ROUNDS,
     NARRATOR_INSTRUCTIONS,
     PERSONA_INSTRUCTIONS,
@@ -20,6 +21,7 @@ from kudos.core.scene import (
 )
 from kudos.core.session import MODE_CHAT, MODE_SCENE, ChatSession, MemoryEntry, Message
 from kudos.core.storage import ChatStorage
+from kudos.llm.tools import ENTRY_TOOLS
 from kudos.llm.events import (
     ContentDelta,
     MemorySaved,
@@ -496,6 +498,643 @@ def _assistant(content: str) -> Message:
 
 def _tool(call_id: str, content: str, speaker: str | None) -> Message:
     return Message("tool", content, tool_call_id=call_id, speaker=speaker)
+
+
+# -- persona self-notes and memories -------------------------------------------------
+
+
+def _persona_schema_names(call: dict) -> list[str]:
+    tools = call["tools"]
+    assert tools is not None
+    return [schema["function"]["name"] for schema in tools]
+
+
+async def test_persona_records_own_entries_and_continues():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin", "explain yourself")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Debt",
+                    "content": " Kevin owes the firm money. ",
+                    "persona_id": "maria",
+                },
+            ),
+            tool_delta(
+                "p2",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Promise",
+                    "content": "Kevin promised to repay it.",
+                    "persona_id": "kevin",
+                },
+                index=1,
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("I owe them money.")])
+    client.queue_stream([ContentDelta("Kevin admits the debt.")])
+    session = make_scene_session()
+    session.add_persona("Maria", "A rival.")
+    session.updated_at = "2000-01-01T00:00:00+00:00"
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.send("Go", collector)
+
+    assert reply == "Kevin admits the debt."
+    # The persona's rounds were offered only its own structured entry tools,
+    # with no persona_id parameter and no cast/Narrator tools.
+    persona_call = client.calls[1]
+    assert _persona_schema_names(persona_call) == list(ENTRY_TOOLS)
+    for schema in persona_call["tools"]:
+        assert "persona_id" not in schema["function"]["parameters"]["properties"]
+    assert _persona_schema_names(client.calls[2]) == list(ENTRY_TOOLS)
+    # The second persona round sees the tool results in its local context.
+    second_messages = client.calls[2]["messages"]
+    tool_contents = [
+        m["content"] for m in second_messages if m.get("role") == "tool"
+    ]
+    assert "Created character note 'Debt'." in tool_contents
+    assert "Created memory 'Promise'." in tool_contents
+    # Entries land only on the active persona; persona_id is ignored.
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Debt", "Kevin owes the firm money.")
+    ]
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        ("Promise", "Kevin promised to repay it.")
+    ]
+    assert session.character_notes == []
+    assert session.memories == []
+    maria = session.persona_by_id("maria")
+    assert maria.character_notes == []
+    assert maria.memories == []
+    assert session.updated_at != "2000-01-01T00:00:00+00:00"
+    # Internal persona tool rounds never enter the session transcript.
+    assert [m.role for m in session.messages] == ["user", "assistant", "tool", "assistant"]
+    result = next(m for m in session.messages if m.role == "tool")
+    assert result.speaker == "kevin"
+    assert result.content == "I owe them money."
+    assert [
+        (event.name, event.call_id, event.result) for event in result.tool_events
+    ] == [
+        ("create_entry", "p1", "Created character note 'Debt'."),
+        ("create_entry", "p2", "Created memory 'Promise'."),
+    ]
+    # Persona-owned saves are not announced as chat-level MemorySaved events.
+    assert collector.of_type(MemorySaved) == []
+    activities = collector.of_type(ToolActivity)
+    assert [activity.name for activity in activities] == [
+        "trigger_persona",
+        "create_entry",
+        "create_entry",
+    ]
+    assert [activity.speaker for activity in activities] == [
+        None,
+        "kevin",
+        "kevin",
+    ]
+    last_activity = max(
+        index
+        for index, event in enumerate(collector.events)
+        if isinstance(event, ToolActivity)
+    )
+    speech = min(
+        index
+        for index, event in enumerate(collector.events)
+        if isinstance(event, ContentDelta) and event.text == "I owe them money."
+    )
+    assert last_activity < speech
+
+
+async def test_persona_can_list_edit_and_delete_own_entries():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta("p1", "list_entries", {"kind": "character_note"}),
+            tool_delta(
+                "p2",
+                "edit_entry",
+                {
+                    "kind": "character_note",
+                    "title": " debt ",
+                    "content": "Kevin owes the firm a large sum.",
+                },
+                index=1,
+            ),
+            tool_delta(
+                "p3",
+                "delete_entry",
+                {"kind": "memory", "title": " promise "},
+                index=2,
+            ),
+            tool_delta(
+                "p4",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "New Promise",
+                    "content": "Kevin will repay by Friday.",
+                },
+                index=3,
+            ),
+            tool_delta("p5", "list_entries", {"kind": "memory"}, index=4),
+        ]
+    )
+    client.queue_stream([ContentDelta("I will fix this.")])
+    client.queue_stream([ContentDelta("The room waits.")])
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    kevin.create_entry("character_note", "Debt", "Kevin owes the firm money.")
+    kevin.create_entry("memory", "Promise", "Kevin promised to repay it.")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    result = next(m for m in session.messages if m.role == "tool")
+    assert [
+        (event.name, event.result) for event in result.tool_events
+    ] == [
+        (
+            "list_entries",
+            "Character note entries:\n- Debt: Kevin owes the firm money.",
+        ),
+        ("edit_entry", "Updated character note 'Debt'."),
+        ("delete_entry", "Deleted memory 'Promise'."),
+        ("create_entry", "Created memory 'New Promise'."),
+        (
+            "list_entries",
+            "Memory entries:\n- New Promise: Kevin will repay by Friday.",
+        ),
+    ]
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Debt", "Kevin owes the firm a large sum.")
+    ]
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        ("New Promise", "Kevin will repay by Friday.")
+    ]
+    assert result.content == "I will fix this."
+    assert collector.of_type(MemorySaved) == []
+
+
+async def test_persona_cannot_write_other_persona_or_chat_stores():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Secret",
+                    "content": "Kevin's own secret.",
+                    "persona_id": "maria",
+                },
+            ),
+            tool_delta(
+                "p2",
+                "edit_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Secret",
+                    "content": "Kevin changed his own secret.",
+                    "persona_id": "maria",
+                },
+                index=1,
+            ),
+            tool_delta(
+                "p3",
+                "delete_entry",
+                {"kind": "character_note", "title": "Shared"},
+                index=2,
+            ),
+            tool_delta(
+                "p4",
+                "edit_entry",
+                {
+                    "kind": "memory",
+                    "title": "World",
+                    "content": "Hacked world state.",
+                },
+                index=3,
+            ),
+            tool_delta(
+                "p5",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Plan",
+                    "content": "Kevin's fake plan.",
+                    "persona_id": "maria",
+                },
+                index=4,
+            ),
+            tool_delta(
+                "p6",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Ghost",
+                    "content": "Unknown persona still binds to Kevin.",
+                    "persona_id": "ghost",
+                },
+                index=5,
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("I have my own version.")])
+    client.queue_stream([ContentDelta("Kevin smiles.")])
+    session = make_scene_session()
+    session.add_persona("Maria", "A rival.")
+    maria = session.persona_by_id("maria")
+    maria.create_entry("character_note", "Secret", "Maria hides the ledger.")
+    maria.create_entry("memory", "Plan", "Maria plans to leave.")
+    session.create_entry("character_note", "Shared", "The manor is haunted.")
+    session.create_entry("memory", "World", "The dinner is at the rooftop.")
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    assert [(n.title, n.content) for n in maria.character_notes] == [
+        ("Secret", "Maria hides the ledger.")
+    ]
+    assert [(m.title, m.content) for m in maria.memories] == [
+        ("Plan", "Maria plans to leave.")
+    ]
+    assert [(n.title, n.content) for n in session.character_notes] == [
+        ("Shared", "The manor is haunted.")
+    ]
+    assert [(m.title, m.content) for m in session.memories] == [
+        ("World", "The dinner is at the rooftop.")
+    ]
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Secret", "Kevin changed his own secret.")
+    ]
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        ("Plan", "Kevin's fake plan."),
+        ("Ghost", "Unknown persona still binds to Kevin."),
+    ]
+    results = [
+        event.result
+        for event in next(m for m in session.messages if m.role == "tool").tool_events
+    ]
+    assert results[0] == "Created character note 'Secret'."
+    assert results[1] == "Updated character note 'Secret'."
+    assert results[2].startswith("Error: No character note titled 'Shared'")
+    assert results[3].startswith("Error: No memory titled 'World'")
+    assert results[4] == "Created memory 'Plan'."
+    assert results[5] == "Created memory 'Ghost'."
+
+
+async def test_persona_tool_errors_duplicates_and_unknowns_are_safe():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Debt",
+                    "content": "Owes the firm money.",
+                },
+            ),
+            tool_delta(
+                "p2",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Other title",
+                    "content": "Owes the firm money.",
+                },
+                index=1,
+            ),
+            tool_delta(
+                "p3",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": " debt ",
+                    "content": "Different content.",
+                },
+                index=2,
+            ),
+            ToolCallDelta(
+                index=3,
+                call_id="p4",
+                name="create_entry",
+                arguments="{not json",
+            ),
+            tool_delta(
+                "p5",
+                "trigger_persona",
+                {"persona_id": "kevin"},
+                index=4,
+            ),
+            tool_delta("p6", "launch_missiles", {}, index=5),
+            tool_delta(
+                "p7",
+                "edit_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Missing",
+                    "content": "No such entry.",
+                },
+                index=6,
+            ),
+            tool_delta(
+                "p8",
+                "delete_entry",
+                {"kind": "memory", "title": "Nope"},
+                index=7,
+            ),
+            tool_delta(
+                "p9",
+                "create_entry",
+                {
+                    "kind": "journal",
+                    "title": "Bad kind",
+                    "content": "Should not store.",
+                },
+                index=8,
+            ),
+            tool_delta(
+                "p10",
+                "create_entry",
+                {"kind": "memory", "title": "No content", "content": "   "},
+                index=9,
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("I remember what matters.")])
+    client.queue_stream([ContentDelta("The room settles.")])
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Debt", "Owes the firm money.")
+    ]
+    assert kevin.memories == []
+    result = next(m for m in session.messages if m.role == "tool")
+    results = [event.result for event in result.tool_events]
+    assert results[0] == "Created character note 'Debt'."
+    assert (
+        results[1]
+        == "Error: Already recorded in character note 'Debt'. "
+        "Use edit_entry to update it."
+    )
+    assert results[2].startswith(
+        "Error: A character note titled 'debt' already exists."
+    )
+    assert results[3] == "Error: Invalid JSON arguments for tool call."
+    assert results[4] == "Error: Unknown or unavailable tool: trigger_persona"
+    assert results[5] == "Error: Unknown or unavailable tool: launch_missiles"
+    assert results[6].startswith("Error: No character note titled 'Missing'")
+    assert results[7].startswith("Error: No memory titled 'Nope'")
+    assert results[8].startswith("Error: Invalid kind 'journal'")
+    assert results[9] == "Error: Missing required argument: content."
+    assert result.content == "I remember what matters."
+    assert result.speaker == "kevin"
+    # Only the trigger completed plus the final visible narrator round.
+    roles = [m.role for m in session.messages]
+    assert roles == ["user", "assistant", "tool", "assistant"]
+    activities = [
+        activity
+        for activity in collector.of_type(ToolActivity)
+        if activity.speaker == "kevin"
+    ]
+    assert len(activities) == 10
+    assert activities[1].result == results[1]
+    assert collector.of_type(MemorySaved) == []
+
+
+async def test_persona_silence_after_tool_calls_keeps_entries_and_refusal():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Secret",
+                    "content": "Kevin knows who took the ledger.",
+                },
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta(SILENCE_MARKER)])
+    client.queue_stream([ContentDelta("Kevin stays quiet.")])
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    result = next(m for m in session.messages if m.role == "tool")
+    assert result.speaker == "kevin"
+    assert result.content == SILENCE_MARKER
+    assert [event.result for event in result.tool_events] == [
+        "Created memory 'Secret'."
+    ]
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        ("Secret", "Kevin knows who took the ledger.")
+    ]
+    refusal = collector.of_type(PersonaRefused)
+    assert len(refusal) == 1
+    assert refusal[0].persona_id == "kevin"
+
+
+async def test_persona_tool_loop_cap_forces_toolless_final_utterance():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    for index in range(MAX_PERSONA_TOOL_ROUNDS):
+        client.queue_stream(
+            [
+                tool_delta(
+                    f"p{index}",
+                    "create_entry",
+                    {
+                        "kind": "memory",
+                        "title": f"Fact {index}",
+                        "content": f"Remembered fact {index}.",
+                    },
+                )
+            ]
+        )
+    client.queue_stream([ContentDelta("I have thought enough.")])
+    client.queue_stream([ContentDelta("Kevin settles.")])
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    await engine.send("Go", collector)
+
+    assert [(m.title, m.content) for m in kevin.memories] == [
+        (f"Fact {index}", f"Remembered fact {index}.")
+        for index in range(MAX_PERSONA_TOOL_ROUNDS)
+    ]
+    # Narrator trigger + bounded tool rounds + one final toolless persona
+    # round + final Narrator wrap-up.
+    assert len(client.calls) == MAX_PERSONA_TOOL_ROUNDS + 3
+    for call in client.calls[1 : 1 + MAX_PERSONA_TOOL_ROUNDS]:
+        assert _persona_schema_names(call) == list(ENTRY_TOOLS)
+    final_persona_call = client.calls[1 + MAX_PERSONA_TOOL_ROUNDS]
+    assert final_persona_call["tools"] is None
+    tool_messages = [
+        m["content"]
+        for m in final_persona_call["messages"]
+        if m.get("role") == "tool"
+    ]
+    assert [f"Created memory 'Fact {index}'." for index in range(MAX_PERSONA_TOOL_ROUNDS)] == [
+        item for item in tool_messages if item.startswith("Created memory")
+    ]
+    result = next(m for m in session.messages if m.role == "tool")
+    assert result.content == "I have thought enough."
+    assert len(result.tool_events) == MAX_PERSONA_TOOL_ROUNDS
+    assert collector.of_type(TurnDone)[0].reply == "Kevin settles."
+
+
+async def test_scene_round_trip_preserves_persona_tool_events(tmp_path):
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "memory",
+                    "title": "Promise",
+                    "content": "Kevin promised to repay it.",
+                },
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("I promise.")])
+    client.queue_stream([ContentDelta("The scene settles.")])
+    session = make_scene_session()
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+    await engine.send("Go", collector)
+
+    storage = ChatStorage(tmp_path / "chats")
+    storage.save(session)
+    loaded = storage.load(session.chat_id)
+
+    result = next(m for m in loaded.messages if m.role == "tool")
+    assert result.speaker == "kevin"
+    assert result.content == "I promise."
+    assert [(event.name, event.result) for event in result.tool_events] == [
+        ("create_entry", "Created memory 'Promise'.")
+    ]
+    assert [(m.title, m.content) for m in loaded.persona_by_id("kevin").memories] == [
+        ("Promise", "Kevin promised to repay it.")
+    ]
+    assert loaded.memories == []
+    assert [m.role for m in loaded.messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+    ]
+    for message in loaded.messages:
+        api_message = message.to_api_message()
+        assert "tool_events" not in api_message
+        assert "speaker" not in api_message
+    # Metadata persists in the JSON while remaining invisible to the LLM.
+    saved = json.loads((tmp_path / "chats" / "Scene.json").read_text(encoding="utf-8"))
+    tool_payload = next(m for m in saved["messages"] if m["role"] == "tool")
+    assert tool_payload["tool_events"][0]["name"] == "create_entry"
+
+
+def test_prompt_guidance_for_persona_tools_and_narrator_non_duplication():
+    for term in (
+        "character_note",
+        "memory",
+        "create_entry",
+        "list_entries",
+        "edit_entry",
+        "delete_entry",
+        "sparingly",
+        "Never mention tools",
+        "one to three short sentences",
+        SILENCE_MARKER,
+    ):
+        assert term in PERSONA_INSTRUCTIONS
+    assert (
+        "Triggered personas record their own personal notes and memories, so "
+        "do not duplicate what a persona just saved; use chat-level memories "
+        "for shared world state."
+    ) in NARRATOR_INSTRUCTIONS
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    assert PERSONA_INSTRUCTIONS in build_persona_prompt(session, kevin)
+    assert NARRATOR_INSTRUCTIONS in build_narrator_prompt(session)
+
+
+# -- stopping a persona tool loop -------------------------------------------------
+
+
+async def test_stop_during_persona_tool_loop_keeps_partial_output():
+    client = FakeClient()
+    client.queue_stream([trigger_delta("call_1", "kevin")])
+    client.queue_stream(
+        [
+            tool_delta(
+                "p1",
+                "create_entry",
+                {
+                    "kind": "character_note",
+                    "title": "Debt",
+                    "content": "Kevin owes the firm money.",
+                },
+            )
+        ]
+    )
+    # Stop fires after the first delta of the persona's visible reply.
+    client.queue_stream([ContentDelta("I owe—"), ContentDelta(" them all.")])
+    session = make_scene_session()
+    kevin = session.persona_by_id("kevin")
+    engine = SceneEngine(client, session)
+    callback, collector = stop_after_first_content(engine)
+
+    await engine.send("Go", callback)
+
+    result = next(m for m in session.messages if m.role == "tool")
+    assert result.speaker == "kevin"
+    assert result.content == "I owe—"
+    assert [event.name for event in result.tool_events] == ["create_entry"]
+    assert [(n.title, n.content) for n in kevin.character_notes] == [
+        ("Debt", "Kevin owes the firm money.")
+    ]
+    assert session.interruption_facts == [INTERRUPTION_FACT]
+    # The transcript stays protocol-valid: the Narrator's trigger tool call
+    # is immediately followed by its single tool result.
+    assert [m.role for m in session.messages] == ["user", "assistant", "tool"]
+    assert session.messages[1].tool_calls[0].id == "call_1"
+    assert session.messages[2].tool_call_id == "call_1"
+    assert len(client.calls) == 3
+    assert len(collector.of_type(TurnDone)) == 1
 
 
 # -- butt-ins ---------------------------------------------------------------------

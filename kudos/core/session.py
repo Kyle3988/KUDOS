@@ -141,6 +141,39 @@ class ToolCall:
 
 
 @dataclass
+class ToolEvent:
+    """Lightweight record of one tool call executed during a persona round.
+
+    Persisted on the trigger result message so a reloaded Scene transcript can
+    reconstruct the same collapsed tool entries in the same order before the
+    persona's utterance. It is metadata only: ``Message.to_api_message()``
+    never sends it to the LLM.
+    """
+
+    name: str
+    call_id: str = ""
+    arguments: str = ""
+    result: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "call_id": self.call_id,
+            "arguments": self.arguments,
+            "result": self.result,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> ToolEvent:
+        return cls(
+            name=str(data.get("name") or data.get("tool") or ""),
+            call_id=str(data.get("call_id") or data.get("id") or ""),
+            arguments=str(data.get("arguments") or ""),
+            result=str(data.get("result") or ""),
+        )
+
+
+@dataclass
 class Message:
     """One conversation message.
 
@@ -151,6 +184,10 @@ class Message:
     `speaker` carries stable scene attribution (a persona id, e.g. ``kevin``)
     on tool result messages produced by ``trigger_persona`` so the transcript
     can show who said what across reloads. It is ``None`` for 1:1 chats.
+
+    `tool_events` optionally records tool calls a Scene persona made to its own
+    note/memory stores during its round. It is rendered in the transcript on
+    reload and is deliberately excluded from API request messages.
     """
 
     role: str
@@ -158,6 +195,7 @@ class Message:
     tool_calls: list[ToolCall] | None = None
     tool_call_id: str | None = None
     speaker: str | None = None
+    tool_events: list[ToolEvent] = field(default_factory=list)
 
     @property
     def is_transcript(self) -> bool:
@@ -174,6 +212,8 @@ class Message:
             data["tool_call_id"] = self.tool_call_id
         if self.speaker:
             data["speaker"] = self.speaker
+        if self.tool_events:
+            data["tool_events"] = [event.to_dict() for event in self.tool_events]
         return data
 
     @classmethod
@@ -182,6 +222,16 @@ class Message:
         tool_calls = (
             [ToolCall.from_dict(call) for call in raw_calls] if raw_calls else None
         )
+        raw_events = data.get("tool_events") or []
+        tool_events = (
+            [
+                ToolEvent.from_dict(event)
+                for event in raw_events
+                if isinstance(event, dict)
+            ]
+            if isinstance(raw_events, list)
+            else []
+        )
         speaker = data.get("speaker")
         return cls(
             role=str(data.get("role", "user")),
@@ -189,6 +239,7 @@ class Message:
             tool_calls=tool_calls,
             tool_call_id=data.get("tool_call_id"),
             speaker=str(speaker) if speaker else None,
+            tool_events=tool_events,
         )
 
     def to_api_message(self) -> dict[str, Any]:

@@ -54,7 +54,8 @@ class ToolActivity:
 
     Carries the full call payload (id, arguments, result message) so the UI
     can render an expandable entry with exactly what was sent and what came
-    back.
+    back. ``speaker`` is the persona id for tool calls a Scene-mode persona
+    made during its own round; ``None`` for Narrator/1:1 calls.
     """
 
     name: str
@@ -63,6 +64,7 @@ class ToolActivity:
     """Raw JSON arguments the model supplied for the call."""
     result: str = ""
     """Result message recorded for the call (prefixed with "Error:" on failure)."""
+    speaker: str | None = None
 
 
 @dataclass

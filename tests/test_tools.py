@@ -1,6 +1,7 @@
 from kudos.llm.tools import (
     ENTRY_KINDS,
     ENTRY_TOOLS,
+    PERSONA_TOOL_NAMES,
     SCENE_TOOLS,
     TOOL_CREATE_ENTRY,
     TOOL_CREATE_PERSONA,
@@ -12,6 +13,7 @@ from kudos.llm.tools import (
     TOOL_REACTIVATE_PERSONA,
     TOOL_TRIGGER_PERSONA,
     execute_tool,
+    persona_tool_schemas,
     tool_schemas,
 )
 
@@ -66,6 +68,54 @@ def test_entry_schemas_describe_kind_split_and_normalization():
         "content",
     ]
     assert schemas[TOOL_DELETE_ENTRY]["parameters"]["required"] == ["kind", "title"]
+
+
+def test_persona_tool_schemas_only_own_entry_tools_without_persona_id():
+    schemas = persona_tool_schemas()
+    names = [schema["function"]["name"] for schema in schemas]
+    assert names == list(PERSONA_TOOL_NAMES)
+    assert tuple(names) == ENTRY_TOOLS
+    # No cast or narrator tools leak to a persona.
+    assert not set(names) & set(SCENE_TOOLS)
+    by_name = {schema["function"]["name"]: schema["function"] for schema in schemas}
+    for function in by_name.values():
+        assert "persona_id" not in function["parameters"]["properties"]
+        description = function["description"].lower()
+        assert "your" in description
+    create = by_name[TOOL_CREATE_ENTRY]
+    assert "character_note" in create["description"]
+    assert "memory" in create["description"]
+    assert "sparingly" in create["description"].lower()
+    assert "never write the same fact to both stores" in create["description"]
+    kind = create["parameters"]["properties"]["kind"]
+    assert kind["enum"] == list(ENTRY_KINDS)
+    assert "yourself" in kind["description"]
+    assert by_name[TOOL_LIST_ENTRIES]["parameters"]["required"] == ["kind"]
+    assert by_name[TOOL_CREATE_ENTRY]["parameters"]["required"] == [
+        "kind",
+        "title",
+        "content",
+    ]
+    assert by_name[TOOL_EDIT_ENTRY]["parameters"]["required"] == [
+        "kind",
+        "title",
+        "content",
+    ]
+    assert by_name[TOOL_DELETE_ENTRY]["parameters"]["required"] == ["kind", "title"]
+    # Persona schemas are independent of the Narrator/1:1 schemas, which
+    # keep their optional persona_id scoping and cast tools.
+    narrator_schemas = {s["function"]["name"]: s["function"] for s in tool_schemas()}
+    for name in ENTRY_TOOLS:
+        assert "persona_id" in narrator_schemas[name]["parameters"]["properties"]
+    # Mutating a persona schema does not affect later/base schema calls.
+    before = by_name[TOOL_CREATE_ENTRY]["parameters"]["properties"]["title"][
+        "description"
+    ]
+    by_name[TOOL_CREATE_ENTRY]["parameters"]["properties"]["title"]["description"] = "x"
+    fresh = persona_tool_schemas()[1]["function"]["parameters"]["properties"]["title"][
+        "description"
+    ]
+    assert fresh == before
 
 
 def test_list_entries_ok():

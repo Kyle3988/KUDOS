@@ -17,7 +17,7 @@ from textual.worker import Worker
 from kudos import paths
 from kudos.core.engine import ChatEngine, EngineEvent
 from kudos.core.scene import SILENCE_MARKER, SceneEngine
-from kudos.core.session import ChatSession, Message
+from kudos.core.session import ChatSession, Message, ToolEvent
 from kudos.llm.client import LLMError
 from kudos.llm.events import (
     ContentDelta,
@@ -241,15 +241,21 @@ class ChatScreen(Screen):
             for widget in self._widgets_for_message(message, results):
                 await box.mount(widget)
 
-    def _tool_results_by_call_id(self) -> dict[str, tuple[str | None, str]]:
-        """Map tool_call_id -> (speaker, result content) for reload rendering.
+    def _tool_results_by_call_id(self) -> dict[str, tuple[str | None, str, list[ToolEvent]]]:
+        """Map tool_call_id -> (speaker, result content, persona tool events).
 
         ``speaker`` is set on speaker-attributed trigger results (a persona's
         utterance or silence marker); those render as the persona's own block,
         while plain results render inside the collapsed tool entry.
+        ``tool_events`` holds the persona's own note/memory tool calls made
+        during its round, persisted for reload parity.
         """
         return {
-            message.tool_call_id: (message.speaker, message.content)
+            message.tool_call_id: (
+                message.speaker,
+                message.content,
+                message.tool_events,
+            )
             for message in self.session.messages
             if message.role == "tool" and message.tool_call_id
         }
@@ -280,14 +286,15 @@ class ChatScreen(Screen):
         return self._persona_name(speaker)
 
     def _widgets_for_message(
-        self, message: Message, results: dict[str, tuple[str | None, str]]
+        self, message: Message, results: dict[str, tuple[str | None, str, list[ToolEvent]]]
     ) -> list[Widget]:
         """Transcript widgets for one persisted message (empty if not shown).
 
         Assistant tool calls pair with their ``role="tool"`` result messages
         via tool_call_id, reconstructing the same expandable entries the live
         stream produced. Speaker-attributed results (scene triggers) render
-        as the persona's own block after the entry, exactly like live.
+        the persona's own tool entries (from persisted metadata) and then the
+        persona's block after the trigger entry, exactly like live.
         """
         if message.role == "user":
             if message.content:
@@ -298,12 +305,21 @@ class ChatScreen(Screen):
             if message.content:
                 widgets.append(self._build_speaker_box(None, message.content))
             for call in message.tool_calls or []:
-                speaker, result = results.get(call.id, (None, ""))
+                speaker, result, tool_events = results.get(call.id, (None, "", []))
                 # The utterance is the result, so the collapsed entry carries
                 # arguments only; the speech renders as the persona's block.
                 widgets.append(
                     self._tool_entry(call.name, call.arguments, "" if speaker else result)
                 )
+                for tool_event in tool_events:
+                    widgets.append(
+                        self._tool_entry(
+                            tool_event.name,
+                            tool_event.arguments,
+                            tool_event.result,
+                            speaker=speaker,
+                        )
+                    )
                 if speaker is not None:
                     widgets.extend(self._persona_widgets(speaker, result))
             return widgets
@@ -326,14 +342,27 @@ class ChatScreen(Screen):
             return persona.name
         return persona_id
 
-    def _tool_entry(self, name: str, arguments: str, result: str) -> Collapsible:
+    def _tool_entry(
+        self,
+        name: str,
+        arguments: str,
+        result: str,
+        *,
+        speaker: str | None = None,
+    ) -> Collapsible:
         """Collapsed-by-default transcript entry for one tool call.
 
         Shared by the live stream (``ToolActivity``) and history reload so
         both render identically. Expansion is user-driven; the title carries
-        a human-readable summary where we know the tool.
+        a human-readable summary where we know the tool, prefixed with the
+        persona's name when the call came from a persona round.
         """
-        title = TOOL_SUMMARY_TITLES.get(name, f"Used tool: {name}")
+        base_title = TOOL_SUMMARY_TITLES.get(name, f"Used tool: {name}")
+        title = (
+            f"{self._persona_name(speaker)}: {base_title}"
+            if speaker is not None
+            else base_title
+        )
         body = Static(_tool_entry_body(name, arguments, result), classes="tool-body")
         return Collapsible(body, title=title, collapsed=True, classes="tool-container")
 
@@ -409,7 +438,12 @@ class ChatScreen(Screen):
             await self._flush_stream()
             self._reset_round()
             await self._mount_scrolled(
-                self._tool_entry(event.name, event.arguments, event.result)
+                self._tool_entry(
+                    event.name,
+                    event.arguments,
+                    event.result,
+                    speaker=event.speaker,
+                )
             )
         elif isinstance(event, MemorySaved):
             await self._add_system_message(f"Memory saved: {event.content}")

@@ -32,13 +32,12 @@ from typing import Any
 
 from kudos.core.engine import ChatEngine, EventCallback, apply_entry_operation
 from kudos.core.session import (
-    ENTRY_KIND_CHARACTER_NOTE,
-    ENTRY_KIND_MEMORY,
+    ENTRY_LABELS,
     ChatSession,
-    MemoryEntry,
     Message,
     Persona,
     ToolCall,
+    ToolEvent,
     format_entries_section,
 )
 from kudos.llm.client import OpenAICompatibleClient
@@ -53,12 +52,16 @@ from kudos.llm.events import (
 )
 from kudos.llm.tools import (
     ENTRY_TOOLS,
+    TOOL_CREATE_ENTRY,
     TOOL_CREATE_PERSONA,
     TOOL_DEACTIVATE_PERSONA,
+    TOOL_DELETE_ENTRY,
+    TOOL_EDIT_ENTRY,
     TOOL_LIST_PERSONAS,
     TOOL_REACTIVATE_PERSONA,
     TOOL_TRIGGER_PERSONA,
     execute_tool,
+    persona_tool_schemas,
     tool_schemas,
 )
 
@@ -67,6 +70,9 @@ SILENCE_MARKER = "[silent]"
 
 MAX_SCENE_ROUNDS = 8
 """Safety bound on Narrator rounds within one user turn (defensive cap)."""
+
+MAX_PERSONA_TOOL_ROUNDS = 3
+"""Safety bound on tool-call rounds within one persona response."""
 
 INTERRUPTION_FACT = "The user forcefully stopped the scene mid-generation."
 """The in-world fact recorded whenever the user presses Stop mid-generation."""
@@ -85,7 +91,7 @@ NARRATOR_INSTRUCTIONS = """## How to run the scene
 - **Building on replies:** Treat each `trigger_persona` result as canonical. Ground the next beat in what changed in the room, then decide whether another active persona should react or the floor belongs to the user.
 - **Silence is valid:** If a persona returns `[silent]`, do not invent a response or re-trigger them just to fill air. If all active personas are silent, advance the scene briefly and hand the turn to the user.
 - **Cast discipline:** Only `trigger_persona` on `ACTIVE` personas from the cast. Do not create personas for nameless background extras unless they step into an active role. Before calling `create_persona`, check `list_personas` to avoid duplicates (including `DEACTIVATED` characters, who should be restored with `reactivate_persona` to preserve history). Never delete personas; exit them with `deactivate_persona` and an in-world reason.
-- **Continuity & memory:** Record durable facts, not fleeting moods or play-by-play transcripts. Split stores clearly: `kind="character_note"` holds facts that affect a character/persona (personality, preferences, relationships, backstory, motivations, fears); `kind="memory"` holds everything else (plans, shared world/story state, promises, secrets, injuries, facts the user asked to remember). Never write the same fact to both. Use `list_entries` to discover existing titles, then `create_entry` for new facts, `edit_entry` to correct stale content, and `delete_entry` to remove obsolete entries. In a scene, pass `persona_id` to scope an entry to a persona; omit it for shared chat-level knowledge.
+- **Continuity & memory:** Record durable facts, not fleeting moods or play-by-play transcripts. Split stores clearly: `kind="character_note"` holds facts that affect a character/persona (personality, preferences, relationships, backstory, motivations, fears); `kind="memory"` holds everything else (plans, shared world/story state, promises, secrets, injuries, facts the user asked to remember). Never write the same fact to both. Use `list_entries` to discover existing titles, then `create_entry` for new facts, `edit_entry` to correct stale content, and `delete_entry` to remove obsolete entries. In a scene, pass `persona_id` to scope an entry to a persona; omit it for shared chat-level knowledge. Triggered personas record their own personal notes and memories, so do not duplicate what a persona just saved; use chat-level memories for shared world state.
 - **User interrupts:** If a user message arrives mid-exchange, treat it as an immediate in-world action. Resolve its consequences first—do not ignore it, speak for the user, or replay stale pre-interrupt plans.
 - **Diegetic voice:** Stay strictly in-world. Never mention tools, prompts, models, IDs, system states, or OOC meta-commentary.
 - **Ending your turn:** Only stop calling tools and deliver closing narration after all intended persona beats have resolved—and do so whenever the moment naturally invites the user's response.
@@ -96,8 +102,18 @@ PERSONA_INSTRUCTIONS = (
     "user, or any other persona. You do not need to state your name before "
     "your comment. Keep it brief: one to three short sentences of dialogue "
     "or action, in character. Do not describe the surroundings or narrate "
-    "the scene - that is the Narrator's job. If you do not want to comment "
-    f"on the moment, reply with exactly {SILENCE_MARKER}."
+    "the scene - that is the Narrator's job. You have tools for your own "
+    "notes and memories: use create_entry with kind 'character_note' for a "
+    "lasting fact about yourself (personality, preference, relationship, "
+    "backstory, motivation, fear) and kind 'memory' for something you want "
+    "to remember later in the story (a promise, secret, injury, changed "
+    "status, important event). Use list_entries before editing or deleting "
+    "with edit_entry/delete_entry, use these tools sparingly for durable "
+    "facts - never for transient moods or every exchange - and never write "
+    "the same fact to both stores. Never mention tools, prompts, or the "
+    "interface in your reply; your visible reply stays one to three short "
+    "sentences of dialogue or action even after calling tools. If you do "
+    f"not want to comment on the moment, reply with exactly {SILENCE_MARKER}."
 )
 
 INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
@@ -534,7 +550,9 @@ class SceneEngine(ChatEngine):
             )
         )
         # The persona speaks now; the Narrator waits for this output.
-        utterance, stopped = await self._persona_round(persona, direction, on_event)
+        utterance, stopped, tool_events = await self._persona_round(
+            persona, direction, on_event
+        )
         if stopped:
             speaker = persona.id if utterance.strip() else None
             text = utterance.strip() or "The user forcefully stopped the scene."
@@ -547,19 +565,125 @@ class SceneEngine(ChatEngine):
             speaker = persona.id
             text = utterance.strip()
         self.session.messages.append(
-            Message("tool", text, tool_call_id=call.id, speaker=speaker)
+            Message(
+                "tool",
+                text,
+                tool_call_id=call.id,
+                speaker=speaker,
+                tool_events=tool_events,
+            )
         )
         self.session.touch()
 
     async def _persona_round(
         self, persona: Persona, direction: str, on_event: EventCallback
-    ) -> tuple[str, bool]:
-        """Stream one persona's response; returns (text, stopped)."""
+    ) -> tuple[str, bool, list[ToolEvent]]:
+        """Run one persona's bounded tool loop; returns (text, stopped, events)."""
         messages = build_persona_messages(self.session, persona, direction)
+        tool_events: list[ToolEvent] = []
+        last_content = ""
+        for _round in range(MAX_PERSONA_TOOL_ROUNDS):
+            if self._stop_requested:
+                return last_content, True, tool_events
+            content_parts, calls, stopped = await self._stream(
+                messages,
+                tools=persona_tool_schemas(),
+                speaker=persona.id,
+                on_event=on_event,
+            )
+            content = "".join(content_parts).strip()
+            if stopped or self._stop_requested:
+                return content or last_content, True, tool_events
+            if not calls:
+                return content, False, tool_events
+            if content:
+                last_content = content
+            messages.append(
+                {
+                    "role": "assistant",
+                    "content": content,
+                    "tool_calls": [call.to_dict() for call in calls],
+                }
+            )
+            for call in calls:
+                if self._stop_requested:
+                    return content, True, tool_events
+                tool_event = await self._run_persona_tool(persona, call, on_event)
+                tool_events.append(tool_event)
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": tool_event.result,
+                    }
+                )
+                if self._stop_requested:
+                    return content, True, tool_events
+        # Tool-round cap reached: ask once more with tools disabled so the
+        # persona always ends with a visible utterance (or [silent]).
         content_parts, _calls, stopped = await self._stream(
             messages, tools=None, speaker=persona.id, on_event=on_event
         )
-        return "".join(content_parts), stopped
+        content = "".join(content_parts).strip()
+        if stopped or self._stop_requested:
+            return content or last_content, True, tool_events
+        return content, False, tool_events
+
+    async def _run_persona_tool(
+        self, persona: Persona, call: ToolCall, on_event: EventCallback
+    ) -> ToolEvent:
+        """Execute one persona tool call, bound strictly to *persona*'s stores."""
+        result_text, changed = self._apply_persona_tool(persona, call)
+        if changed:
+            self.session.touch()
+        await on_event(
+            ToolActivity(
+                name=call.name,
+                call_id=call.id,
+                arguments=call.arguments,
+                result=result_text,
+                speaker=persona.id,
+            )
+        )
+        return ToolEvent(
+            name=call.name,
+            call_id=call.id,
+            arguments=call.arguments,
+            result=result_text,
+        )
+
+    def _apply_persona_tool(self, persona: Persona, call: ToolCall) -> tuple[str, bool]:
+        """Apply one persona tool call; ignore any persona_id argument."""
+        if call.name not in ENTRY_TOOLS:
+            return f"Error: Unknown or unavailable tool: {call.name}", False
+        result = execute_tool(call.name, call.arguments)
+        if not result.ok:
+            return f"Error: {result.message}", False
+        data = result.data or {}
+        if call.name == TOOL_CREATE_ENTRY:
+            kind = str(data.get("kind") or "")
+            content = str(data.get("content") or "")
+            existing = next(
+                (
+                    entry
+                    for entry in persona.entries_for_kind(kind)
+                    if entry.content == content
+                ),
+                None,
+            )
+            if existing is not None:
+                label = ENTRY_LABELS.get(kind, "entry")
+                return (
+                    f"Error: Already recorded in {label} '{existing.title}'. "
+                    "Use edit_entry to update it.",
+                    False,
+                )
+        result_text, _memory = apply_entry_operation(persona, call.name, data)
+        changed = (
+            call.name in (TOOL_CREATE_ENTRY, TOOL_EDIT_ENTRY, TOOL_DELETE_ENTRY)
+            and not result_text.startswith("Error:")
+        )
+        return result_text, changed
 
     async def _record_tool_result(
         self,

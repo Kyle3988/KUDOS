@@ -22,6 +22,9 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
   - `list_entries` — discover existing titled entries before acting
   - `create_entry` — record durable character notes or long-term memories
   - `edit_entry` / `delete_entry` — correct or remove entries by title
+  In Scene mode, each triggered persona can use these same four tools on its
+  own notes and memories during its turn; the Narrator keeps the shared
+  chat-level stores.
 - **Automatic memory** — when the conversation grows long, a background turn
   summarizes older messages into titled durable memory so context stays small.
 - **Presets** — bundled system-prompt templates (Kudos default, Dungeon Master,

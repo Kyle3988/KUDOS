@@ -28,6 +28,7 @@ arguments and returns parsed data; the engine applies side effects from
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from typing import Any
@@ -86,6 +87,85 @@ _PERSONA_ID_DESCRIPTION = (
     "Optional Scene-mode persona id (or name) whose entries to use. Omit for "
     "chat-level/shared entries. 1:1 chats ignore this field."
 )
+
+
+PERSONA_TOOL_NAMES = ENTRY_TOOLS
+"""Tools offered to Scene-mode personas: only their own structured entries."""
+
+
+def persona_tool_schemas() -> list[dict[str, Any]]:
+    """OpenAI-format tool definitions offered to a Scene-mode persona.
+
+    Personas only get the four structured-entry tools, written in their own
+    first-person context. There is **no** ``persona_id`` parameter (the owning
+    persona is implicit and enforced by the engine) and no cast/Narrator tool.
+    """
+    persona_kind = (
+        "Which of your own stores: 'character_note' for durable facts about "
+        "yourself (personality, preferences, relationships, backstory, "
+        "motivations, fears); 'memory' for things you want to remember later "
+        "in the story (promises, secrets, injuries, changed status, important "
+        "events). Never write the same fact to both stores."
+    )
+    persona_title = (
+        "Short identifying title for one of your entries. Titles are trimmed, "
+        "internal whitespace is collapsed, and matching is case-insensitive. "
+        "Use list_entries to discover your existing titles before editing or "
+        "deleting."
+    )
+    persona_content = (
+        "The entry's content: one concise, durable fact about yourself (for "
+        "character_note) or something worth remembering later (for memory)."
+    )
+    descriptions = {
+        TOOL_LIST_ENTRIES: (
+            "List all entries in one of your own stores ('character_note' or "
+            "'memory') with their titles and content. Use this to see what "
+            "you already recorded before creating, editing, or deleting so "
+            "you do not duplicate or overwrite anything."
+        ),
+        TOOL_CREATE_ENTRY: (
+            "Create a new titled entry in one of your own stores. Use kind "
+            "'character_note' for a lasting fact about yourself (personality "
+            "trait, preference, relationship, backstory, motivation, fear) or "
+            "kind 'memory' for something you want to remember later (a "
+            "promise, secret, injury, changed status, important event). Use "
+            "sparingly for durable facts, never transient moods or every "
+            "exchange, and never write the same fact to both stores. Fails "
+            "with a clear error if that title already exists or the fact is "
+            "already recorded - use edit_entry instead."
+        ),
+        TOOL_EDIT_ENTRY: (
+            "Replace the content of one of your existing entries selected by "
+            "kind and title. Titles are trimmed, internal whitespace is "
+            "collapsed, and matching is case-insensitive. Fails when no entry "
+            "has that title; use list_entries to discover your titles first."
+        ),
+        TOOL_DELETE_ENTRY: (
+            "Delete one of your existing entries selected by kind and title. "
+            "Titles are trimmed, internal whitespace is collapsed, and "
+            "matching is case-insensitive. Fails when no entry has that "
+            "title; use list_entries to discover your titles first."
+        ),
+    }
+    base_schemas = {
+        schema["function"]["name"]: schema for schema in tool_schemas()
+    }
+    schemas: list[dict[str, Any]] = []
+    for name in PERSONA_TOOL_NAMES:
+        schema = copy.deepcopy(base_schemas[name])
+        function = schema["function"]
+        function["description"] = descriptions[name]
+        properties = function["parameters"]["properties"]
+        properties.pop("persona_id", None)
+        if "kind" in properties:
+            properties["kind"]["description"] = persona_kind
+        if "title" in properties:
+            properties["title"]["description"] = persona_title
+        if "content" in properties:
+            properties["content"]["description"] = persona_content
+        schemas.append(schema)
+    return schemas
 
 
 def _kind_property() -> dict[str, Any]:

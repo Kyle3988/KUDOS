@@ -84,6 +84,29 @@ def markdown_sources(screen: ChatScreen, selector: str) -> list[str]:
     ]
 
 
+def transcript_layout(screen: ChatScreen) -> list[str]:
+    """Ordered descriptor of direct chat children for live/reload parity."""
+    container = screen.query_one("#chat-container")
+    layout: list[str] = []
+    for child in container.children:
+        if isinstance(child, Collapsible):
+            layout.append(f"tool:{child.title}")
+        elif "speaker-box" in child.classes:
+            title = str(child.query_one(".speaker-title", Static).render())
+            markdown = child.query_one(Markdown)
+            content = str(getattr(markdown, "_markdown", "")).strip()
+            layout.append(f"speaker:{title}:{content}")
+        elif isinstance(child, Markdown):
+            content = str(getattr(child, "_markdown", "")).strip()
+            if "user-msg" in child.classes:
+                layout.append(f"user:{content}")
+            elif "system-msg" in child.classes:
+                layout.append(f"system:{content}")
+            else:
+                layout.append(f"markdown:{content}")
+    return layout
+
+
 # -- settings: the scene editor page ------------------------------------------------
 
 
@@ -298,6 +321,101 @@ async def test_scene_streaming_renders_persona_blocks(app):
         assert len(entries) == 1
         assert entries[0].title == "Persona given the floor"
         assert entries[0].collapsed
+
+
+async def test_scene_persona_tool_entries_live_and_reload_parity(app):
+    session = make_scene_session()
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Kevin steps forward."), trigger_delta("c1")])
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="p1",
+                name="create_entry",
+                arguments=json.dumps(
+                    {
+                        "kind": "character_note",
+                        "title": "Debt",
+                        "content": "Kevin owes the firm money.",
+                    }
+                ),
+            ),
+            ToolCallDelta(
+                index=1,
+                call_id="p2",
+                name="create_entry",
+                arguments=json.dumps(
+                    {
+                        "kind": "memory",
+                        "title": "Promise",
+                        "content": "Kevin promised to repay it.",
+                    }
+                ),
+            ),
+        ]
+    )
+    client.queue_stream([ContentDelta("I owe them.")])
+    client.queue_stream([ContentDelta("The room settles.")])
+    engine = SceneEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Begin.")
+        await pilot.press("ctrl+enter")
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done, "scene turn did not finish"
+
+        live_layout = transcript_layout(app.screen)
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert [entry.title for entry in entries] == [
+            "Persona given the floor",
+            "Kevin: Entry created",
+            "Kevin: Entry created",
+        ]
+        assert entries[0].collapsed and entries[1].collapsed and entries[2].collapsed
+        # Expanding a persona tool entry shows its arguments and result.
+        entries[1].collapsed = False
+        await pilot.pause()
+        entry_text = str(entries[1].query_one(".tool-body", Static).render())
+        assert "Tool: create_entry" in entry_text
+        assert "Kevin owes the firm money." in entry_text
+        assert "Created character note 'Debt'." in entry_text
+        # Persona-owned memory saves are not chat-level MemorySaved notices.
+        assert markdown_sources(app.screen, ".system-msg") == []
+        assert live_layout == [
+            "user:**You:**\nBegin.",
+            "speaker:Narrator:Kevin steps forward.",
+            "tool:Persona given the floor",
+            "tool:Kevin: Entry created",
+            "tool:Kevin: Entry created",
+            "speaker:Kevin:I owe them.",
+            "speaker:Narrator:The room settles.",
+        ]
+
+        # Reload from disk reconstructs the same entries, attribution, and order.
+        app.storage.save(session)
+        loaded = app.storage.load(session.chat_id)
+        reloaded_engine = SceneEngine(FakeClient(), loaded)
+        app.push_screen(ChatScreen(loaded, reloaded_engine))
+        reloaded = await wait_until(
+            lambda: app.screen.engine is reloaded_engine, pilot
+        )
+        assert reloaded
+        assert transcript_layout(app.screen) == live_layout
+        reloaded_entries = list(app.screen.query("#chat-container Collapsible"))
+        assert [entry.title for entry in reloaded_entries] == [
+            "Persona given the floor",
+            "Kevin: Entry created",
+            "Kevin: Entry created",
+        ]
+        assert all(entry.collapsed for entry in reloaded_entries)
+        reloaded_entries[1].collapsed = False
+        await pilot.pause()
+        reloaded_text = str(reloaded_entries[1].query_one(".tool-body", Static).render())
+        assert "Kevin owes the firm money." in reloaded_text
+        assert "Created character note 'Debt'." in reloaded_text
 
 
 # -- butt-ins ------------------------------------------------------------------------

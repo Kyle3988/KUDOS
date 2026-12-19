@@ -3,6 +3,48 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.5.0 — 2026-12-19
+
+Feature release: Scene-mode personas record and manage their own notes and
+memories.
+
+- Added `persona_tool_schemas()` exposing only the four structured-entry
+  tools (`list_entries`, `create_entry`, `edit_entry`, `delete_entry`) in
+  first-person form. Persona schemas remove `persona_id` and never include
+  cast or Narrator tools; Narrator/1:1 schemas stay unchanged.
+- Reworked `SceneEngine._persona_round` into a bounded persona tool loop
+  (`MAX_PERSONA_TOOL_ROUNDS = 3`, plus a final toolless round) that feeds tool
+  results back to the persona until it produces a visible reply or `[silent]`.
+  Malformed JSON, unknown/unavailable tools, invalid kinds, missing titles or
+  content, duplicate titles, duplicate content, and missing entries return
+  clear `Error:` tool results without crashing.
+- Persona tool effects are strictly bound to the active persona's own stores:
+  any supplied `persona_id` is ignored (including another persona's id or an
+  unknown id), so a persona can never write to another persona or chat-level
+  notes/memories. Persona-owned saves do not emit `MemorySaved`; mutations
+  touch the session.
+- Added `ToolEvent` metadata persisted only on `trigger_persona` result
+  messages (`Message.tool_events`, serialized when non-empty, excluded from
+  `to_api_message()`), keeping internal persona tool protocol out of the
+  Narrator's history while reconstructing the same transcript entries on
+  reload. Legacy chats load unchanged.
+- Added optional `ToolActivity.speaker`; live and reloaded UI entries render
+  persona tool calls with attributed titles (e.g. `Kevin: Entry created`)
+  in order before the persona's utterance block.
+- Graceful Stop during a persona tool loop closes the stream, keeps partial
+  output and executed tool metadata, records the interruption fact, and
+  leaves the transcript protocol-valid.
+- Updated `PERSONA_INSTRUCTIONS` with sparse own-notes/memories guidance and
+  no meta-talk, and `NARRATOR_INSTRUCTIONS` to avoid duplicating what a
+  persona saved while using chat-level memories for shared world state.
+  Updated README guidance.
+- Tests added/updated for persona schemas, create/list/edit/delete,
+  cross-persona/chat-store targeting attempts, duplicates/malformed/unknown
+  calls, silence after tools, loop cap, storage/API exclusion, scene reload
+  parity, live/reload UI parity, graceful Stop, and prompt guidance. Full
+  suite green (178 passed).
+- Plan: [meta/plans/2026-12-19_v1.5.0-persona-self-notes-memories.md](plans/2026-12-19_v1.5.0-persona-self-notes-memories.md)
+
 ## v1.4.0 — 2026-12-19
 
 Feature release: structured, editable titled character notes and memories.
