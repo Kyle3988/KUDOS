@@ -3,6 +3,20 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.1.2 — 2026-12-19
+
+Patch release: remember the selected color theme across restarts.
+
+- `Settings` gains a persisted `theme` field (default `"kudos"`), loaded
+  backward-compatibly from older `settings.json` files.
+- `KudosApp.on_mount()` restores known saved themes; unknown/blank names fall
+  back to `"kudos"` and persist the sanitized choice without crashing. Changes
+  during a session (command palette / `app.theme`) are saved atomically while
+  preserving all unrelated settings.
+- Tests: settings round-trip/defaults, startup restore, invalid-name fallback,
+  and runtime theme-change persistence. Full suite green (142 passed).
+- Plan: [meta/plans/2026-12-17_v1.1.2-persist-color-theme.md](plans/2026-12-17_v1.1.2-persist-color-theme.md)
+
 ## v1.1.1 — 2026-12-19
 
 Patch release: Settings model picker populated from the endpoint.

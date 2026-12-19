@@ -55,6 +55,9 @@ class Settings:
     endpoint: str = DEFAULT_ENDPOINT
     """OpenAI-compatible base URL, e.g. http://localhost:11434/v1"""
 
+    theme: str = "kudos"
+    """Selected Textual theme name; restored on startup (defaults to kudos)."""
+
     model: str = DEFAULT_MODEL
     api_key: str = ""
     """Optional bearer token; most local servers ignore it."""
@@ -102,6 +105,7 @@ class Settings:
                     personas.append(persona)
         return cls(
             endpoint=str(data.get("endpoint") or DEFAULT_ENDPOINT),
+            theme=str(data.get("theme") or "kudos").strip() or "kudos",
             model=str(data.get("model") or DEFAULT_MODEL),
             api_key=str(data.get("api_key") or ""),
             default_prompt=default_prompt,

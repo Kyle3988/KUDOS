@@ -593,6 +593,53 @@ async def test_settings_prompt_dropdown_options_and_visibility(app, tmp_path, mo
         assert not prompt_area.display
 
 
+async def test_theme_restores_saved_theme_on_startup(app, monkeypatch):
+    """A persisted valid theme is applied instead of resetting to kudos."""
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(theme="textual-light")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.theme == "textual-light"
+        assert app.get_theme("kudos") is not None
+        # Restoring on startup needs no rewrite.
+        assert saved == []
+
+
+async def test_invalid_saved_theme_falls_back_and_persists_kudos(app, monkeypatch):
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(theme="not-a-real-theme", model="keep-model")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        assert app.theme == "kudos"
+        assert app.settings.theme == "kudos"
+        assert app.settings.model == "keep-model"
+        assert saved and saved[0].theme == "kudos" and saved[0].model == "keep-model"
+
+
+async def test_runtime_theme_change_is_persisted(app, monkeypatch):
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(theme="kudos", model="keep-model")
+    async with app.run_test() as pilot:
+        await pilot.pause()
+        app.theme = "textual-light"
+        assert await wait_until(lambda: bool(saved), pilot)
+        assert app.settings.theme == "textual-light"
+        assert app.settings.model == "keep-model"
+        assert saved[-1].theme == "textual-light"
+
+
 def _patch_model_client(monkeypatch, responses):
     """Patch SettingsScreen's client with a scripted /models fake."""
     import kudos.ui.screens.settings_screen as settings_module

@@ -21,6 +21,7 @@ def test_defaults():
     assert settings.default_prompt == DEFAULT_PROMPT
     assert settings.default_prompt == "Kudos default"
     assert settings.default_prompt_text == ""
+    assert settings.theme == "kudos"
     assert settings.mode == MODE_CHAT
     assert settings.scene_prompt == ""
     assert settings.scene_personas == []
@@ -30,6 +31,7 @@ def test_roundtrip(tmp_path):
     path = tmp_path / "settings.json"
     settings = Settings(
         endpoint="http://example:1234/v1/",
+        theme="dracula",
         model="qwen3:8b",
         api_key="secret",
         default_prompt=CUSTOM_PROMPT,
@@ -51,13 +53,19 @@ def test_roundtrip(tmp_path):
 
 
 def test_scene_fields_default_when_absent():
-    """v1.0.2 settings files load with defaults for the new scene fields."""
+    """Older settings files load with defaults for newer fields."""
     settings = Settings.from_dict(
         {"endpoint": "http://x/v1", "model": "llama3", "default_prompt": "Kudos default"}
     )
+    assert settings.theme == "kudos"
     assert settings.mode == MODE_CHAT
     assert settings.scene_prompt == ""
     assert settings.scene_personas == []
+
+
+def test_invalid_or_blank_theme_falls_back_to_kudos():
+    assert Settings.from_dict({"theme": "   "}).theme == "kudos"
+    assert Settings.from_dict({"theme": 123}).theme == "123"
 
 
 def test_invalid_scene_mode_falls_back_to_chat():

@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from textual import work
 from textual.app import App
 from textual.binding import Binding
+from textual.theme import Theme
 
 from kudos.config import PROJECT_ROOT, Settings, load_settings, save_settings
 from kudos.core.storage import ChatStorage
@@ -36,11 +38,35 @@ class KudosApp(App):
         super().__init__()
         self.settings: Settings = load_settings()
         self.storage = ChatStorage(chats_directory)
+        self._theme_loaded = False
 
     def on_mount(self) -> None:
         self.register_theme(KUDOS_THEME)
-        self.theme = "kudos"
+        requested = self.settings.theme.strip() or "kudos"
+        if self.get_theme(requested) is None:
+            requested = "kudos"
+        self.theme = requested
+        self._theme_loaded = True
+        if requested != self.settings.theme:
+            self.settings = replace(self.settings, theme=requested)
+            try:
+                save_settings(self.settings)
+            except OSError:
+                pass
+        self.theme_changed_signal.subscribe(self, self._on_theme_changed)
         self.push_screen(MenuScreen())
+
+    def _on_theme_changed(self, theme: Theme) -> None:
+        if not self._theme_loaded or theme.name == self.settings.theme:
+            return
+        self.settings = replace(self.settings, theme=theme.name)
+        try:
+            save_settings(self.settings)
+        except OSError as error:
+            try:
+                self.notify(f"Could not save theme: {error}", severity="error")
+            except Exception:
+                pass
 
     def update_settings(self, settings: Settings) -> None:
         """Persist settings changed from the settings screen."""
