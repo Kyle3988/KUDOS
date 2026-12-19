@@ -116,6 +116,26 @@ def transcript_layout(screen: ChatScreen) -> list[str]:
 # -- settings: the scene/template editor page -------------------------------------
 
 
+async def click_in_view(pilot, screen, selector: str) -> None:
+    """Scroll a widget into view, then click it.
+
+    The template editor form scrolls on short terminals, so buttons below
+    the fold must be scrolled into view first, exactly like a real user's
+    mouse wheel would.
+    """
+    widget = screen.query_one(selector)
+    widget.scroll_visible(animate=False)
+    await pilot.pause()
+    # A just-pressed Button ignores clicks during its 0.2s "-active"
+    # animation (Textual's built-in debounce). Wait it out so rapid
+    # consecutive clicks on the same button both register.
+    for _ in range(10):
+        if not widget.has_class("-active"):
+            break
+        await pilot.pause(0.05)
+    await pilot.click(selector)
+
+
 async def test_scene_editor_creates_and_saves_scene_template(app):
     """The page under Settings creates named Scene-mode templates."""
     app.settings = Settings()
@@ -152,7 +172,7 @@ async def test_scene_editor_creates_and_saves_scene_template(app):
         )
         editor.query_one("#persona-name", Input).value = "Maya"
         editor.query_one("#persona-description", Input).value = "A sharp-tongued journalist."
-        await pilot.click("#persona-add-btn")
+        await click_in_view(pilot, editor, "#persona-add-btn")
         await pilot.pause()
         cast = str(editor.query_one("#persona-list", Static).render())
         assert "Maya" in cast and "sharp-tongued journalist" in cast
@@ -206,7 +226,7 @@ async def test_scene_editor_duplicates_bundled_and_can_remove_personas(app):
         await pilot.pause()
         editor.query_one("#persona-name", Input).value = "Kevin"
         editor.query_one("#persona-description", Input).value = "A nervous accountant."
-        await pilot.click("#persona-add-btn")
+        await click_in_view(pilot, editor, "#persona-add-btn")
         await pilot.pause()
         assert "Kevin" in str(editor.query_one("#persona-list", Static).render())
 
@@ -215,7 +235,7 @@ async def test_scene_editor_duplicates_bundled_and_can_remove_personas(app):
         remove_select.value = "Kevin"
         await pilot.pause()
         assert not editor.query_one("#persona-remove-btn", Button).disabled
-        await pilot.click("#persona-remove-btn")
+        await click_in_view(pilot, editor, "#persona-remove-btn")
         await pilot.pause()
         assert "Kevin" not in str(editor.query_one("#persona-list", Static).render())
 
@@ -320,7 +340,7 @@ async def test_scene_editor_preserves_cast_when_switching_to_chat_mode(app):
         await pilot.pause()
         editor.query_one("#scene-editor-prompt", TextArea).load_text("A stage.")
         editor.query_one("#persona-name", Input).value = "Maya"
-        await pilot.click("#persona-add-btn")
+        await click_in_view(pilot, editor, "#persona-add-btn")
         await pilot.pause()
         editor.query_one("#scene-mode-select", Select).value = MODE_CHAT
         await pilot.pause()
@@ -380,6 +400,72 @@ async def test_settings_refreshes_templates_after_editor(app):
         select = app.screen.query_one("#default-template-select", Select)
         values = [value for _, value in select._options if value is not Select.NULL]
         assert "Fresh Template" in values
+
+
+async def test_scene_editor_layout_no_overlaps_or_dead_space(app):
+    """v1.6.1 regression: rows fit their widgets, labels stay readable, and
+    the prompt textarea absorbs leftover space instead of leaving a dead band
+    above the Save/Back row."""
+    app.settings = Settings()
+    async with app.run_test(size=(100, 30)) as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        await pilot.click("#scene-editor-btn")
+        assert await wait_until(lambda: isinstance(app.screen, SceneEditorScreen), pilot)
+        editor = app.screen
+
+        # The name input keeps its natural 3-line height and no longer
+        # overflows into the prompt label/box below it.
+        name_region = editor.query_one("#template-name").region
+        prompt_region = editor.query_one("#scene-editor-prompt").region
+        assert name_region.height == 3
+        assert name_region.y + name_region.height <= prompt_region.y
+
+        # Buttons keep the standard bordered 3-line look (labels not squashed).
+        for selector in (
+            "#template-new-btn",
+            "#template-duplicate-btn",
+            "#template-delete-btn",
+            "#scene-save-btn",
+            "#scene-back-btn",
+        ):
+            assert editor.query_one(selector, Button).region.height == 3
+
+        # Persona rows never overlap each other, and a multi-persona cast is
+        # not clipped to a single line. The bundled preset is read-only, so
+        # start an editable draft first.
+        await pilot.click("#template-new-btn")
+        await pilot.pause()
+        editor.query_one("#scene-mode-select", Select).value = MODE_SCENE
+        await pilot.pause()
+        add_region = editor.query_one("#persona-add").region
+        remove_region = editor.query_one("#persona-remove-row").region
+        assert add_region.y + add_region.height <= remove_region.y
+        for name, description in (("Maya", "A journalist."), ("Kevin", "An accountant.")):
+            editor.query_one("#persona-name", Input).value = name
+            editor.query_one("#persona-description", Input).value = description
+            await click_in_view(pilot, editor, "#persona-add-btn")
+        cast = str(editor.query_one("#persona-list", Static).render())
+        assert "Maya" in cast and "Kevin" in cast
+        assert editor.query_one("#persona-list").region.height == 2
+
+        # No dead band: in 1:1 mode the prompt expands to sit right above the
+        # button row (at most the 1-line margin between them).
+        editor.query_one("#scene-mode-select", Select).value = MODE_CHAT
+        await pilot.pause()
+        # Hiding the cast section re-lays out the form on the app's refresh
+        # cycle (real-time based); wait until the prompt's region settles.
+        previous = None
+        for _ in range(40):
+            await pilot.pause(0.05)
+            region = editor.query_one("#scene-editor-prompt").region
+            if region == previous:
+                break
+            previous = region
+        prompt_region = editor.query_one("#scene-editor-prompt").region
+        buttons_region = editor.query_one("#scene-editor-buttons").region
+        assert prompt_region.height >= 5
+        assert 0 <= buttons_region.y - (prompt_region.y + prompt_region.height) <= 1
 
 
 # -- setup follows the selected template ------------------------------------------

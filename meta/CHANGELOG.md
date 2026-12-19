@@ -3,6 +3,33 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.6.1 — 2026-12-19
+
+Bug fix release: the v1.6.0 Settings > Scene editor (template library) rendered
+with squished, overlapping controls, truncated button labels, and a large empty
+band in the middle of the form.
+
+- Fixed row heights in `SceneEditorScreen`: rows containing inputs, selects, or
+  buttons use `height: 3` so natural-height widgets fit their row instead of
+  overflowing onto the row below (name input no longer overlaps the prompt
+  label/box; persona inputs no longer overlap the remove row).
+- Restored the standard bordered `Button` look (removed the borderless
+  `height: 1; min-width: 0` overrides) so New, Duplicate, Delete, Add, Remove,
+  Save, and Back render with full, untruncated labels; New/Duplicate/Delete
+  moved to a dedicated actions row below the template select so three standard
+  buttons fit an 80-column terminal.
+- Dropped `compact=True` from the editor's selects so they render bordered
+  like the rest of the app; the "Mode for new chats" label slot widened to 20
+  so it no longer truncates and aligns with the mode select.
+- Removed the dead band above Save/Back: the system-prompt textarea is now
+  `height: 1fr; min-height: 5` and absorbs leftover vertical space; the
+  persona list caps at 6 lines and the status line wraps instead of clipping.
+- Added a layout regression test (rows fit their widgets, no overlaps, prompt
+  absorbs slack) and a `click_in_view` test helper that scrolls below-the-fold
+  controls into view and waits out Textual's 0.2s button press debounce so
+  rapid consecutive clicks register. Full suite green (202 passed).
+- Plan: [meta/plans/2026-12-19_v1.6.1-scene-editor-layout-fix.md](plans/2026-12-19_v1.6.1-scene-editor-layout-fix.md)
+
 ## v1.6.0 — 2026-12-19
 
 Feature release: one library of named chat templates as the single place to

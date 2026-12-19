@@ -33,7 +33,7 @@ class SceneEditorScreen(Screen):
     #scene-editor-wrap {
         width: 100%;
         height: 1fr;
-        padding: 0 4;
+        padding: 1 6;
     }
     #scene-editor-form {
         width: 100%;
@@ -43,15 +43,27 @@ class SceneEditorScreen(Screen):
         width: 100%;
         height: 1;
         color: $text-muted;
-        margin: 0;
+        margin-top: 1;
     }
     #scene-editor-form Input, #scene-editor-form Select {
         width: 100%;
     }
-    #scene-editor-form Button {
-        height: 1;
-        min-width: 0;
-        border: none;
+    #template-row, #template-actions, #name-mode-row,
+    #persona-add, #persona-remove-row {
+        width: 100%;
+        height: 3;
+    }
+    #template-row #template-select {
+        width: 1fr;
+    }
+    #template-actions Button {
+        margin-right: 1;
+    }
+    #template-status {
+        width: 100%;
+        height: auto;
+        min-height: 1;
+        color: $text-muted;
         padding: 0 1;
     }
     #name-mode-labels {
@@ -62,40 +74,20 @@ class SceneEditorScreen(Screen):
         width: 1fr;
     }
     #name-mode-labels Label:last-child {
-        width: 16;
+        width: 20;
         margin-left: 1;
-    }
-    #template-row, #name-mode-row, #persona-add, #persona-remove-row {
-        width: 100%;
-        height: 1;
-    }
-    #template-row #template-select {
-        width: 1fr;
-    }
-    #template-actions {
-        width: auto;
-        height: 1;
-    }
-    #template-actions Button {
-        width: 10;
-        margin-left: 1;
-    }
-    #template-status {
-        width: 100%;
-        height: 1;
-        color: $text-muted;
-        padding: 0 1;
     }
     #name-mode-row Input {
         width: 1fr;
     }
     #name-mode-row #scene-mode-select {
-        width: 16;
+        width: 20;
         margin-left: 1;
     }
     #scene-editor-prompt {
         width: 100%;
-        height: 5;
+        height: 1fr;
+        min-height: 5;
         border: round $border;
     }
     #persona-section {
@@ -105,23 +97,20 @@ class SceneEditorScreen(Screen):
     #persona-list {
         width: 100%;
         height: auto;
-        max-height: 3;
+        max-height: 6;
         color: $text;
     }
     #persona-add Input, #persona-remove-row Select {
         width: 1fr;
         margin-right: 1;
     }
-    #persona-add Button, #persona-remove-row Button {
-        width: 8;
-    }
     #scene-editor-buttons {
         width: 100%;
-        height: 1;
+        height: 3;
         align: center middle;
+        margin-top: 1;
     }
     #scene-editor-buttons Button {
-        width: 12;
         margin: 0 1;
     }
     """
@@ -146,12 +135,11 @@ class SceneEditorScreen(Screen):
                         self._template_options(),
                         id="template-select",
                         prompt="Choose a template",
-                        compact=True,
                     )
-                    with Horizontal(id="template-actions"):
-                        yield Button("New", id="template-new-btn")
-                        yield Button("Duplicate", id="template-duplicate-btn")
-                        yield Button("Delete", id="template-delete-btn")
+                with Horizontal(id="template-actions"):
+                    yield Button("New", id="template-new-btn")
+                    yield Button("Duplicate", id="template-duplicate-btn")
+                    yield Button("Delete", id="template-delete-btn")
                 yield Static("", id="template-status")
                 with Horizontal(id="name-mode-labels"):
                     yield Label("Name")
@@ -162,7 +150,6 @@ class SceneEditorScreen(Screen):
                         [("1:1 chat", MODE_CHAT), ("Scene", MODE_SCENE)],
                         value=MODE_CHAT,
                         id="scene-mode-select",
-                        compact=True,
                     )
                 yield Label("System prompt")
                 yield TextArea(id="scene-editor-prompt")
@@ -181,7 +168,6 @@ class SceneEditorScreen(Screen):
                             [],
                             id="persona-remove-select",
                             prompt="Choose a persona to remove",
-                            compact=True,
                         )
                         yield Button("Remove", id="persona-remove-btn")
             with Horizontal(id="scene-editor-buttons"):
