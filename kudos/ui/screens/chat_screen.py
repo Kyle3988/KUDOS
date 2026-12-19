@@ -8,7 +8,7 @@ import time
 
 from textual import work
 from textual.binding import Binding
-from textual.containers import Horizontal, VerticalScroll
+from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown, Static, TextArea
@@ -122,19 +122,37 @@ class ChatScreen(Screen):
         background: $boost;
         border-left: solid $accent;
     }
-    .assistant-msg {
+    .speaker-box {
         width: 100%;
-        padding: 1 2;
+        height: auto;
         margin-bottom: 1;
         background: $panel;
+        border: round $border;
+    }
+    .speaker-box .speaker-title {
+        width: 100%;
+        height: 1;
+        padding: 0 1;
+        background: $boost;
+        color: $accent;
+        text-style: bold;
+    }
+    .narrator-box, .assistant-box {
         border-left: solid $primary;
     }
-    .persona-msg {
-        width: 100%;
-        padding: 1 2;
-        margin-bottom: 1;
-        background: $panel;
+    .narrator-box .speaker-title, .assistant-box .speaker-title {
+        color: $primary;
+    }
+    .persona-box {
+        background: $surface;
         border-left: solid $success;
+    }
+    .persona-box .speaker-title {
+        color: $success;
+    }
+    .assistant-msg, .persona-msg {
+        width: 100%;
+        padding: 0 1;
     }
     .thinking-container {
         width: 100%;
@@ -177,6 +195,7 @@ class ChatScreen(Screen):
         self._content_buf = ""
         self._reasoning_buf = ""
         self._content_md: Markdown | None = None
+        self._content_box: Vertical | None = None
         self._reasoning_md: Markdown | None = None
         self._reasoning_box: Collapsible | None = None
         self._user_md: Markdown | None = None
@@ -229,6 +248,31 @@ class ChatScreen(Screen):
             if message.role == "tool" and message.tool_call_id
         }
 
+    def _build_speaker_box(self, speaker: str | None, content: str) -> Vertical:
+        """Construct one titled speaker box with its body Markdown widget.
+
+        Shared by the streaming path and history reload. In Scene mode
+        ``speaker=None`` is the Narrator; in 1:1 chats it is the assistant.
+        """
+        scene = self.session.is_scene()
+        if speaker is None:
+            box_class = "narrator-box" if scene else "assistant-box"
+            body_class = "assistant-msg"
+        else:
+            box_class = "persona-box"
+            body_class = "persona-msg"
+        label = self._speaker_label(speaker)
+        return Vertical(
+            Static(label, classes="speaker-title"),
+            Markdown(content, classes=body_class),
+            classes=f"speaker-box {box_class}",
+        )
+
+    def _speaker_label(self, speaker: str | None) -> str:
+        if speaker is None:
+            return "Narrator" if self.session.is_scene() else "Assistant"
+        return self._persona_name(speaker)
+
     def _widgets_for_message(
         self, message: Message, results: dict[str, tuple[str | None, str]]
     ) -> list[Widget]:
@@ -246,7 +290,7 @@ class ChatScreen(Screen):
         if message.role == "assistant":
             widgets: list[Widget] = []
             if message.content:
-                widgets.append(Markdown(message.content, classes="assistant-msg"))
+                widgets.append(self._build_speaker_box(None, message.content))
             for call in message.tool_calls or []:
                 speaker, result = results.get(call.id, (None, ""))
                 # The utterance is the result, so the collapsed entry carries
@@ -267,7 +311,7 @@ class ChatScreen(Screen):
             return [Markdown(f"**{name}** stays silent.", classes="system-msg")]
         if not text:
             return []
-        return [Markdown(f"**{name}:**\n{text}", classes="persona-msg")]
+        return [self._build_speaker_box(persona_id, text)]
 
     def _persona_name(self, persona_id: str) -> str:
         """Display name for a persona id, falling back to the id itself."""
@@ -401,9 +445,10 @@ class ChatScreen(Screen):
     async def _ensure_content_widget(self) -> None:
         if self._content_md is not None:
             return
-        classes = "assistant-msg" if self._stream_speaker is None else "persona-msg"
-        self._content_md = Markdown("", classes=classes)
-        await self._mount_scrolled(self._content_md)
+        box = self._build_speaker_box(self._stream_speaker, "")
+        await self._mount_scrolled(box)
+        self._content_box = box
+        self._content_md = box.query_one(Markdown, Markdown)
 
     async def _maybe_flush(self) -> None:
         now = time.monotonic()
@@ -416,11 +461,7 @@ class ChatScreen(Screen):
         if self._reasoning_md is not None and self._reasoning_buf:
             await self._reasoning_md.update(self._reasoning_buf)
         if self._content_md is not None and self._content_buf:
-            text = self._content_buf
-            if self._stream_speaker is not None:
-                name = self._persona_name(self._stream_speaker)
-                text = f"**{name}:**\n{text}"
-            await self._content_md.update(text)
+            await self._content_md.update(self._content_buf)
         self._last_flush = time.monotonic()
         if at_bottom:
             box.scroll_end(animate=False)
@@ -430,6 +471,7 @@ class ChatScreen(Screen):
         self._content_buf = ""
         self._reasoning_buf = ""
         self._content_md = None
+        self._content_box = None
         self._reasoning_md = None
         self._reasoning_box = None
         self._stream_speaker = None
@@ -438,7 +480,9 @@ class ChatScreen(Screen):
 
     async def _handle_interrupt(self) -> None:
         # The engine truncated the session; keep the UI in sync.
-        if self._content_md is not None:
+        if self._content_box is not None:
+            await self._content_box.remove()
+        elif self._content_md is not None:
             await self._content_md.remove()
         if self._reasoning_box is not None:
             await self._reasoning_box.remove()

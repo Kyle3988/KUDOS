@@ -276,15 +276,23 @@ async def test_scene_streaming_renders_persona_blocks(app):
         done = await wait_until(lambda: not app.screen._generating, pilot)
         assert done, "scene turn did not finish"
 
-        # The persona's speech is its own block, labelled with the name.
+        # The persona's speech is its own titled block, without repeating the
+        # name in the body.
         persona_blocks = markdown_sources(app.screen, ".persona-msg")
         assert len(persona_blocks) == 1
-        assert "**Kevin:**" in persona_blocks[0]
         assert "Hello everyone." in persona_blocks[0]
-        # Narrator narration stays in assistant blocks.
+        titles = [str(widget.render()) for widget in app.screen.query(".persona-box .speaker-title")]
+        assert titles == ["Kevin"]
+        # Narrator narration stays in titled assistant boxes.
         assistant_blocks = markdown_sources(app.screen, ".assistant-msg")
         assert any("Kevin steps forward." in text for text in assistant_blocks)
         assert any("The room settles." in text for text in assistant_blocks)
+        narrator_titles = [
+            str(widget.render())
+            for widget in app.screen.query(".narrator-box .speaker-title")
+        ]
+        assert narrator_titles and set(narrator_titles) == {"Narrator"}
+        assert app.screen.query(".persona-box") and app.screen.query(".narrator-box")
         # The trigger shows as a collapsed entry with a scene-aware title.
         entries = list(app.screen.query("#chat-container Collapsible"))
         assert len(entries) == 1
@@ -412,10 +420,17 @@ async def test_scene_reload_renders_attribution_and_silence(app):
         # ...Kevin's silence as a system line...
         system_texts = markdown_sources(app.screen, ".system-msg")
         assert any("**Kevin** stays silent." in text for text in system_texts)
-        # ...and his utterance as a labelled persona block.
+        # ...and his utterance as a titled persona block.
         persona_blocks = markdown_sources(app.screen, ".persona-msg")
         assert len(persona_blocks) == 1
-        assert "**Kevin:**" in persona_blocks[0] and "I brought wine." in persona_blocks[0]
-        # Narrator text renders as assistant blocks.
+        assert "I brought wine." in persona_blocks[0]
+        titles = [str(widget.render()) for widget in app.screen.query(".persona-box .speaker-title")]
+        assert titles == ["Kevin"]
+        # Narrator text renders as titled assistant boxes.
         assistant_blocks = markdown_sources(app.screen, ".assistant-msg")
         assert any("Everyone raises a glass." in text for text in assistant_blocks)
+        narrator_titles = [
+            str(widget.render())
+            for widget in app.screen.query(".narrator-box .speaker-title")
+        ]
+        assert narrator_titles and set(narrator_titles) == {"Narrator"}

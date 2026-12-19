@@ -312,6 +312,12 @@ async def test_chat_send_streams_reply(app):
         assert any("Hello there" in c for c in contents) or any(
             "Hi Kudos!" in c for c in contents
         )
+        # 1:1 chats keep a clean titled speaker box for the assistant.
+        titles = [
+            str(widget.render())
+            for widget in app.screen.query(".assistant-box .speaker-title")
+        ]
+        assert titles == ["Assistant"]
         # Input was cleared.
         assert user_input.text == ""
         # Chat was auto-saved.

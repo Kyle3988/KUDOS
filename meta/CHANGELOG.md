@@ -3,6 +3,19 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.1.0 — 2026-12-19
+
+Feature release: per-speaker titled chat boxes in the transcript.
+
+- Scene-mode Narrator narration and every persona utterance now render in
+  their own bordered chat box with a visible title (`Narrator` or the
+  persona's name), live while streaming and on reload from stable persona
+  ids. Persona speech no longer repeats its name in the Markdown body.
+- 1:1 chats use the same clean titled box (`Assistant`) and keep their
+  existing transcript behavior. Thinking blocks and expandable tool-call
+  entries remain collapsed by default.
+- Plan: [meta/plans/2026-12-17_v1.1.0-per-speaker-chat-ui.md](plans/2026-12-17_v1.1.0-per-speaker-chat-ui.md)
+
 ## v1.0.3 — 2026-12-19
 
 Patch release: the scene editor is now a page under Settings and persists.
