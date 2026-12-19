@@ -3,6 +3,31 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.2.0 — 2026-12-19
+
+Feature release: configurable message-count context compaction.
+
+- Replaced the token-estimate heuristics (`TOKEN_THRESHOLD`,
+  `RECENT_MESSAGE_COUNT`, `SUMMARY_CHUNK_SIZE`, `_estimate_tokens`) with a
+  simple active-message count rule. Defaults: **35** message threshold and
+  **6**-message compaction window.
+- When active (not-yet-summarized) history exceeds the threshold, the oldest
+  window-sized chunk is summarized into a `MemoryEntry` with `source_indices`;
+  those indices are excluded from later LLM requests while remaining in
+  `session.messages`, saved chat JSON, and the UI transcript. The newest user
+  message is never compacted before being answered.
+- Threshold `0` disables both automatic summarization and context trimming:
+  the complete history is sent to the LLM.
+- `Settings` persists `message_threshold` and `compaction_window` with safe
+  parsing/fallbacks for invalid, negative, or zero-window values; Settings
+  exposes both fields and saves sanitized values. Engines created from Setup
+  and Continue receive the persisted settings.
+- Tests: engine coverage for count-based summarization/oldest window, threshold
+  zero full-history request, custom threshold/window, summarization failure;
+  config validation and Settings UI save/preset/validation; engine settings
+  propagation. Full suite green (146 passed).
+- Plan: [meta/plans/2026-12-17_v1.2.0-message-count-compaction.md](plans/2026-12-17_v1.2.0-message-count-compaction.md)
+
 ## v1.1.2 — 2026-12-19
 
 Patch release: remember the selected color theme across restarts.

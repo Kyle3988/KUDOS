@@ -207,8 +207,14 @@ class SceneEngine(ChatEngine):
       rollback, unlike task cancellation).
     """
 
-    def __init__(self, client: OpenAICompatibleClient, session: ChatSession):
-        super().__init__(client, session)
+    def __init__(
+        self,
+        client: OpenAICompatibleClient,
+        session: ChatSession,
+        message_threshold: int | object = 35,
+        compaction_window: int = 6,
+    ):
+        super().__init__(client, session, message_threshold, compaction_window)
         self._interrupt_queue: list[str] = []
         self._stop_requested = False
 

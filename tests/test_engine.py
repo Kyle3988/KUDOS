@@ -2,12 +2,8 @@ import asyncio
 
 import pytest
 
-from kudos.core.engine import (
-    RECENT_MESSAGE_COUNT,
-    TOKEN_THRESHOLD,
-    ChatEngine,
-)
-from kudos.core.session import ChatSession, Message
+from kudos.core.engine import ChatEngine
+from kudos.core.session import ChatSession, MemoryEntry, Message
 from kudos.llm.events import (
     ContentDelta,
     MemorySaved,
@@ -212,10 +208,10 @@ async def test_duplicate_memory_not_stored_twice():
 async def test_auto_summarization_on_long_history():
     client = FakeClient()
     session = make_session()
-    # Build a history long enough to exceed the token threshold.
-    for i in range(60):
-        session.messages.append(Message("user", f"message {i} " + "word " * 40))
-        session.messages.append(Message("assistant", f"reply {i} " + "word " * 40))
+    # 40 stored messages + the new user turn exceed the default 35 threshold.
+    for i in range(20):
+        session.messages.append(Message("user", f"message {i}"))
+        session.messages.append(Message("assistant", f"reply {i}"))
     # Summarizer call first (runs before the streaming turn), then the reply.
     client.queue_complete("The user chatted about many things at length.")
     client.queue_stream([ContentDelta("Continuing naturally.")])
@@ -228,26 +224,32 @@ async def test_auto_summarization_on_long_history():
     assert len(session.memories) == 1
     memory = session.memories[0]
     assert memory.content == "The user chatted about many things at length."
-    assert len(memory.source_indices) == 6  # one summarized chunk
-    assert memory.source_indices == list(range(6))
+    assert memory.source_indices == list(range(6))  # default window: oldest 6
     assert collector.of_type(MemorySaved)
-    # The summarizer received the older transcript, not the whole history.
+    # The summarizer received only the oldest chunk, not the whole history.
     summary_call = client.calls[0]
     assert summary_call["kind"] == "complete"
     transcript = summary_call["messages"][0]["content"]
     assert "message 0" in transcript
-    assert "message 5 " not in transcript  # only the first chunk is summarized
-    # The model context keeps only the recent tail.
+    assert "message 1" in transcript
+    assert "message 6" not in transcript  # later messages are not in this pass
+    # Context drops the compacted messages and keeps the remaining <= 35.
     context = client.calls[1]["messages"]
-    assert len(context) - 1 <= RECENT_MESSAGE_COUNT + 1  # + system prompt
+    assert len(context) - 1 <= 35
+    serialized = "\n".join(str(message.get("content", "")) for message in context[1:])
+    assert "message 0" not in serialized
+    assert "message 19" in serialized
+    assert "And again?" in serialized
+    # The full transcript stays stored on disk/in the session.
+    assert len(session.messages) == 42  # 40 + new user + assistant reply
 
 
 async def test_summarization_failure_does_not_break_turn():
     client = FakeClient()
     session = make_session()
-    for i in range(60):
-        session.messages.append(Message("user", f"msg {i} " + "word " * 40))
-        session.messages.append(Message("assistant", f"rep {i} " + "word " * 40))
+    for i in range(20):
+        session.messages.append(Message("user", f"msg {i}"))
+        session.messages.append(Message("assistant", f"rep {i}"))
     client.queue_complete(RuntimeError("endpoint down"))
     client.queue_stream([ContentDelta("Still replying.")])
     engine = ChatEngine(client, session)
@@ -256,6 +258,53 @@ async def test_summarization_failure_does_not_break_turn():
 
     assert reply == "Still replying."
     assert session.memories == []
+    # Even with summarization unavailable, the request context stays bounded.
+    context = client.calls[1]["messages"]
+    assert len(context) - 1 <= 35
+
+
+async def test_threshold_zero_disables_summarization_and_trimming():
+    client = FakeClient()
+    session = make_session()
+    for i in range(50):
+        session.messages.append(Message("user", f"message {i}"))
+        session.messages.append(Message("assistant", f"reply {i}"))
+    client.queue_stream([ContentDelta("Full history received.")])
+    engine = ChatEngine(client, session, message_threshold=0, compaction_window=3)
+
+    reply = await engine.send("One more.", EventCollector())
+
+    assert reply == "Full history received."
+    assert session.memories == []
+    assert [call["kind"] for call in client.calls] == ["stream"]
+    context = client.calls[0]["messages"]
+    # system + all 100 stored messages + the new user message, fully untrimmed.
+    assert len(context) == 1 + 100 + 1
+    assert context[1]["content"] == "message 0"
+    assert context[2]["content"] == "reply 0"
+
+
+async def test_custom_threshold_and_window_compact_oldest_chunk():
+    client = FakeClient()
+    session = make_session()
+    for i in range(4):
+        session.messages.append(Message("user", f"old {i}"))
+    client.queue_complete("Summary of the first two.")
+    client.queue_stream([ContentDelta("Answer.")])
+    engine = ChatEngine(client, session, message_threshold=4, compaction_window=2)
+
+    await engine.send("current question", EventCollector())
+
+    # 5 active messages > 4 -> oldest 2 compacted, current user kept verbatim.
+    assert [m.source_indices for m in session.memories] == [[0, 1]]
+    context = client.calls[1]["messages"]
+    assert len(context) == 1 + 3
+    assert [m["content"] for m in context[1:]] == [
+        "old 2",
+        "old 3",
+        "current question",
+    ]
+    assert len(session.messages) == 6  # nothing deleted from transcript
 
 
 async def test_cancel_truncates_session():
@@ -292,7 +341,3 @@ async def test_short_history_sent_in_full():
     assert len(client.calls[0]["messages"]) == 2
 
 
-def test_estimate_tokens():
-    messages = [Message("user", "one two three four")]
-    # 4 words -> 4*4//3 = 5 tokens
-    assert ChatEngine._estimate_tokens(messages) == 5

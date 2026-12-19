@@ -803,6 +803,52 @@ async def test_settings_model_refresh_uses_current_endpoint_and_key(app, monkeyp
         assert calls[-1] == {"endpoint": "http://two/v1", "api_key": "k2"}
 
 
+async def test_settings_compaction_fields_save_and_validate(app, monkeypatch):
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import SettingsScreen
+    from textual.widgets import Input
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(theme="textual-light", message_threshold=35, compaction_window=6)
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        app.screen.query_one("#message-threshold", Input).value = "12"
+        app.screen.query_one("#compaction-window", Input).value = "3"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert saved and saved[-1].message_threshold == 12
+        assert saved[-1].compaction_window == 3
+        assert saved[-1].theme == "textual-light"
+
+        # Invalid values never crash; safe fallbacks are persisted.
+        app.screen.query_one("#message-threshold", Input).value = "-5"
+        app.screen.query_one("#compaction-window", Input).value = "zero"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert saved[-1].message_threshold == 12
+        assert saved[-1].compaction_window == 3
+
+
+async def test_start_chat_passes_compaction_settings_to_engine(app):
+    from kudos.config import Settings
+    from kudos.ui.screens.chat_screen import ChatScreen
+    from textual.widgets import Input
+
+    app.settings = Settings(message_threshold=9, compaction_window=2)
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert await wait_until(lambda: isinstance(app.screen, SetupScreen), pilot)
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:11434/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        assert app.screen.engine.message_threshold == 9
+        assert app.screen.engine.compaction_window == 2
+
+
 async def test_settings_save_persists_default_prompt(app, tmp_path, monkeypatch):
     """Saving the Settings screen persists default_prompt (not free text)."""
     import kudos.ui.app as app_module

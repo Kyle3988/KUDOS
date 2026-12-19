@@ -22,6 +22,8 @@ def test_defaults():
     assert settings.default_prompt == "Kudos default"
     assert settings.default_prompt_text == ""
     assert settings.theme == "kudos"
+    assert settings.message_threshold == 35
+    assert settings.compaction_window == 6
     assert settings.mode == MODE_CHAT
     assert settings.scene_prompt == ""
     assert settings.scene_personas == []
@@ -36,6 +38,8 @@ def test_roundtrip(tmp_path):
         api_key="secret",
         default_prompt=CUSTOM_PROMPT,
         default_prompt_text="You are a test.",
+        message_threshold=20,
+        compaction_window=4,
         mode=MODE_SCENE,
         scene_prompt="A rainy rooftop.",
         scene_personas=[
@@ -66,6 +70,20 @@ def test_scene_fields_default_when_absent():
 def test_invalid_or_blank_theme_falls_back_to_kudos():
     assert Settings.from_dict({"theme": "   "}).theme == "kudos"
     assert Settings.from_dict({"theme": 123}).theme == "123"
+
+
+def test_compaction_settings_defaults_and_validation():
+    settings = Settings.from_dict({})
+    assert settings.message_threshold == 35
+    assert settings.compaction_window == 6
+    assert Settings.from_dict({"message_threshold": 0}).message_threshold == 0
+    assert Settings.from_dict({"message_threshold": -3}).message_threshold == 35
+    assert Settings.from_dict({"message_threshold": "abc"}).message_threshold == 35
+    assert Settings.from_dict({"compaction_window": 0}).compaction_window == 6
+    assert Settings.from_dict({"compaction_window": -2}).compaction_window == 6
+    assert Settings.from_dict({"compaction_window": "bad"}).compaction_window == 6
+    valid = Settings.from_dict({"message_threshold": "12", "compaction_window": "3"})
+    assert (valid.message_threshold, valid.compaction_window) == (12, 3)
 
 
 def test_invalid_scene_mode_falls_back_to_chat():

@@ -27,6 +27,34 @@ DEFAULT_PROMPT = "Kudos default"
 CUSTOM_PROMPT = "custom"
 """Sentinel default_prompt value: use the free-text default_prompt_text."""
 
+DEFAULT_MESSAGE_THRESHOLD = 35
+"""Compact context when active message count exceeds this (0 disables)."""
+
+DEFAULT_COMPACTION_WINDOW = 6
+"""Oldest messages summarized/compacted per pass when over the threshold."""
+
+
+def parse_message_threshold(value: object, default: int = DEFAULT_MESSAGE_THRESHOLD) -> int:
+    """Parse a non-negative integer message threshold; invalid values fall back."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def parse_compaction_window(value: object, default: int = DEFAULT_COMPACTION_WINDOW) -> int:
+    """Parse a positive integer compaction window; invalid values fall back."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = int(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    return parsed if parsed > 0 else default
+
 
 @dataclass
 class ScenePersona:
@@ -69,6 +97,12 @@ class Settings:
     default_prompt_text: str = ""
     """Free-text system prompt used when default_prompt is CUSTOM_PROMPT."""
 
+    message_threshold: int = DEFAULT_MESSAGE_THRESHOLD
+    """Active-message count above which older context is compacted (0 = off)."""
+
+    compaction_window: int = DEFAULT_COMPACTION_WINDOW
+    """How many oldest messages one compaction pass summarizes."""
+
     mode: str = MODE_CHAT
     """Default conversation mode for new chats: MODE_CHAT or MODE_SCENE."""
 
@@ -110,6 +144,12 @@ class Settings:
             api_key=str(data.get("api_key") or ""),
             default_prompt=default_prompt,
             default_prompt_text=prompt_text,
+            message_threshold=parse_message_threshold(
+                data.get("message_threshold", DEFAULT_MESSAGE_THRESHOLD)
+            ),
+            compaction_window=parse_compaction_window(
+                data.get("compaction_window", DEFAULT_COMPACTION_WINDOW)
+            ),
             mode=mode,
             scene_prompt=str(data.get("scene_prompt") or ""),
             scene_personas=personas,

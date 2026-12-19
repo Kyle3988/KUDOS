@@ -365,7 +365,7 @@ class SetupScreen(Screen):
                 preset_name = CUSTOM_PRESET
             session = ChatSession(title="New chat", system_prompt=prompt, preset_name=preset_name)
         client = OpenAICompatibleClient(endpoint, model, api_key)
-        engine = create_engine(client, session)
+        engine = create_engine(client, session, self.app.settings)
         # switch_screen replaces SetupScreen with ChatScreen in one transition.
         # (push_screen + pop_screen in the same frame would pop the ChatScreen
         # we just pushed, mounting and unmounting it before its Header settles.)

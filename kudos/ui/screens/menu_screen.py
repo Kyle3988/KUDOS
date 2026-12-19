@@ -171,7 +171,9 @@ class MenuScreen(Screen):
         client = OpenAICompatibleClient(
             settings.normalized_endpoint(), settings.model, settings.api_key
         )
-        self.app.push_screen(ChatScreen(session, create_engine(client, session)))
+        self.app.push_screen(
+            ChatScreen(session, create_engine(client, session, settings))
+        )
 
     def _delete_selected(self) -> None:
         chat_id = self._selected_chat_id()

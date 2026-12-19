@@ -12,6 +12,12 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from kudos.config import (
+    DEFAULT_COMPACTION_WINDOW,
+    DEFAULT_MESSAGE_THRESHOLD,
+    parse_compaction_window,
+    parse_message_threshold,
+)
 from kudos.core.session import ChatSession, MemoryEntry, Message, ToolCall
 from kudos.llm.client import OpenAICompatibleClient
 from kudos.llm.events import (
@@ -30,14 +36,8 @@ EngineEvent = (
 )
 EventCallback = Callable[[EngineEvent], Awaitable[None]]
 
-# Approximate token budget before old messages get summarized away.
-TOKEN_THRESHOLD = 3000
-# How many recent messages are always kept verbatim.
-RECENT_MESSAGE_COUNT = 12
 # Max sentences the summarizer may use per memory entry.
 SUMMARY_SENTENCE_LIMIT = 3
-# How many old messages are folded into one memory per pass.
-SUMMARY_CHUNK_SIZE = 6
 # Safety bound on consecutive tool-call rounds within one turn.
 MAX_TOOL_ROUNDS = 4
 
@@ -53,9 +53,22 @@ Conversation:
 class ChatEngine:
     """Owns one chat session and turns user input into assistant replies."""
 
-    def __init__(self, client: OpenAICompatibleClient, session: ChatSession):
+    def __init__(
+        self,
+        client: OpenAICompatibleClient,
+        session: ChatSession,
+        message_threshold: int | object = DEFAULT_MESSAGE_THRESHOLD,
+        compaction_window: int = DEFAULT_COMPACTION_WINDOW,
+    ):
+        # Accept a Settings-like object as the third positional argument too.
+        if hasattr(message_threshold, "message_threshold"):
+            settings = message_threshold
+            message_threshold = getattr(settings, "message_threshold")
+            compaction_window = getattr(settings, "compaction_window")
         self.client = client
         self.session = session
+        self.message_threshold = parse_message_threshold(message_threshold)
+        self.compaction_window = parse_compaction_window(compaction_window)
 
     async def send(self, user_input: str, on_event: EventCallback) -> str:
         """Run one full turn; returns the assistant's final reply."""
@@ -144,14 +157,34 @@ class ChatEngine:
 
     # -- context building ----------------------------------------------------
 
+    def _covered_indices(self) -> set[int]:
+        return {
+            index
+            for memory in self.session.memories
+            for index in memory.source_indices
+        }
+
+    def _active_messages(self) -> list[tuple[int, Message]]:
+        """History messages not yet replaced by a summarized MemoryEntry."""
+        covered = self._covered_indices()
+        return [
+            (index, message)
+            for index, message in enumerate(self.session.messages)
+            if index not in covered
+        ]
+
     def _build_messages(self) -> list[dict[str, Any]]:
         messages: list[dict[str, Any]] = [
             {"role": "system", "content": self._system_prompt()}
         ]
-        history = self.session.messages
-        if self._estimate_tokens(history) > TOKEN_THRESHOLD:
-            history = history[-RECENT_MESSAGE_COUNT:]
-            history = self._trim_to_user_boundary(history)
+        if self.message_threshold == 0:
+            # Disabled: send the complete transcript, no trimming at all.
+            history = list(self.session.messages)
+        else:
+            history = [message for _, message in self._active_messages()]
+            if len(history) > self.message_threshold:
+                history = history[-self.message_threshold:]
+                history = self._trim_to_user_boundary(history)
         messages.extend(message.to_api_message() for message in history)
         return messages
 
@@ -180,19 +213,20 @@ class ChatEngine:
     # -- auto-summarization --------------------------------------------------
 
     async def _maybe_summarize(self, on_event: EventCallback) -> None:
-        history = self.session.messages
-        if self._estimate_tokens(history) <= TOKEN_THRESHOLD:
+        if self.message_threshold == 0:
             return
-        covered = {
-            index for memory in self.session.memories for index in memory.source_indices
-        }
-        cutoff = max(0, len(history) - RECENT_MESSAGE_COUNT)
-        sources = [index for index in range(cutoff) if index not in covered]
+        active = self._active_messages()
+        if len(active) <= self.message_threshold:
+            return
+        # Never fold the newest message (the user's current input) into memory
+        # before the model has answered it.
+        sources = [index for index, _ in active[:-1]]
         if not sources:
             return
-        chunk = sources[:SUMMARY_CHUNK_SIZE]
+        chunk = sources[: self.compaction_window]
+        by_index = {index: message for index, message in active}
         transcript = "\n".join(
-            f"{history[index].role}: {history[index].content}" for index in chunk
+            f"{by_index[index].role}: {by_index[index].content}" for index in chunk
         )
         instruction = SUMMARY_INSTRUCTION.format(
             limit=SUMMARY_SENTENCE_LIMIT, transcript=transcript
@@ -209,13 +243,14 @@ class ChatEngine:
         self.session.memories.append(MemoryEntry(summary, source_indices=chunk))
         await on_event(MemorySaved(summary))
 
-    @staticmethod
-    def _estimate_tokens(messages: list[Message]) -> int:
-        return sum(max(1, len(message.content.split()) * 4 // 3) for message in messages)
-
 
 def create_engine(
-    client: OpenAICompatibleClient, session: ChatSession
+    client: OpenAICompatibleClient,
+    session: ChatSession,
+    settings: object | None = None,
+    *,
+    message_threshold: int | None = None,
+    compaction_window: int | None = None,
 ) -> ChatEngine:
     """Build the engine matching a session's conversation mode.
 
@@ -223,8 +258,21 @@ def create_engine(
     :class:`~kudos.core.scene.SceneEngine` that orchestrates the narrator and
     the persona cast. Imported lazily to avoid a circular import.
     """
+    if settings is not None:
+        message_threshold = getattr(
+            settings, "message_threshold", DEFAULT_MESSAGE_THRESHOLD
+        )
+        compaction_window = getattr(
+            settings, "compaction_window", DEFAULT_COMPACTION_WINDOW
+        )
+    threshold = parse_message_threshold(
+        DEFAULT_MESSAGE_THRESHOLD if message_threshold is None else message_threshold
+    )
+    window = parse_compaction_window(
+        DEFAULT_COMPACTION_WINDOW if compaction_window is None else compaction_window
+    )
     if session.is_scene():
         from kudos.core.scene import SceneEngine
 
-        return SceneEngine(client, session)
-    return ChatEngine(client, session)
+        return SceneEngine(client, session, threshold, window)
+    return ChatEngine(client, session, threshold, window)

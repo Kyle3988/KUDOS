@@ -9,7 +9,14 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Header, Input, Label, Select, Static, TextArea
 
-from kudos.config import CUSTOM_PROMPT, DEFAULT_PROMPT
+from kudos.config import (
+    CUSTOM_PROMPT,
+    DEFAULT_COMPACTION_WINDOW,
+    DEFAULT_MESSAGE_THRESHOLD,
+    DEFAULT_PROMPT,
+    parse_compaction_window,
+    parse_message_threshold,
+)
 from kudos.core.presets import list_presets
 from kudos.core.prompts import list_prompts
 from kudos.llm.client import LLMError, OpenAICompatibleClient
@@ -122,6 +129,18 @@ class SettingsScreen(Screen):
                     self._prompt_options(), id="default-prompt-select", prompt="Choose a prompt"
                 )
                 yield TextArea(id="settings-prompt")
+                yield Label("Message threshold for context compaction (0 = disabled)")
+                yield Input(
+                    value=str(self.app.settings.message_threshold),
+                    placeholder=str(DEFAULT_MESSAGE_THRESHOLD),
+                    id="message-threshold",
+                )
+                yield Label("Compaction window (oldest messages summarized per pass)")
+                yield Input(
+                    value=str(self.app.settings.compaction_window),
+                    placeholder=str(DEFAULT_COMPACTION_WINDOW),
+                    id="compaction-window",
+                )
             with Horizontal(id="settings-buttons"):
                 yield Button("Scene editor…", id="scene-editor-btn")
                 yield Button("Save", variant="success", id="save-btn")
@@ -150,6 +169,8 @@ class SettingsScreen(Screen):
             value = DEFAULT_PROMPT if DEFAULT_PROMPT in legal else CUSTOM_PROMPT
         select.value = value
         self.query_one("#settings-prompt", TextArea).load_text(settings.default_prompt_text)
+        self.query_one("#message-threshold", Input).value = str(settings.message_threshold)
+        self.query_one("#compaction-window", Input).value = str(settings.compaction_window)
         self._sync_prompt_visibility(value)
         self.query_one("#endpoint", Input).focus()
         self._initial_endpoint = self.query_one("#endpoint", Input).value.strip()
@@ -270,11 +291,26 @@ class SettingsScreen(Screen):
             if not isinstance(prompt_value, str):
                 self.app.notify("Choose a default prompt.", severity="error")
                 return
+            raw_threshold = self.query_one("#message-threshold", Input).value.strip()
+            raw_window = self.query_one("#compaction-window", Input).value.strip()
+            threshold = parse_message_threshold(
+                raw_threshold, self.app.settings.message_threshold
+            )
+            window = parse_compaction_window(
+                raw_window, self.app.settings.compaction_window
+            )
+            if str(threshold) != raw_threshold or str(window) != raw_window:
+                self.app.notify(
+                    "Invalid compaction values were replaced with safe defaults.",
+                    severity="warning",
+                )
             settings = replace(
                 self.app.settings,
                 endpoint=self.query_one("#endpoint", Input).value.strip(),
                 model=self._chosen_model(),
                 api_key=self.query_one("#api-key", Input).value,
+                message_threshold=threshold,
+                compaction_window=window,
                 default_prompt=prompt_value,
                 default_prompt_text=(
                     self.query_one("#settings-prompt", TextArea).text.strip()
