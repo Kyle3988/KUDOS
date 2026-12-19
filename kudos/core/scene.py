@@ -4,8 +4,9 @@ A Scene chat keeps the 1:1 chat engine intact and adds an orchestration loop
 on top of it (:class:`SceneEngine`):
 
 - The **Narrator** is the assistant: it describes the scene and decides who
-  acts. It triggers personas through ``trigger_persona`` tool calls,
-  optionally with extra direction ("make an excuse and leave").
+  acts. It triggers personas one at a time through ``trigger_persona`` tool
+  calls, optionally with extra direction ("make an excuse and leave"). The
+  Narrator never speaks or acts for personas; it invokes them.
 - The engine **waits for each triggered persona's output** and feeds it back
   as the tool result, so the Narrator continues from what they said. A persona
   may refuse to comment (it replies with the ``[silent]`` marker); that is
@@ -64,34 +65,53 @@ INTERRUPTION_FACT = "The user forcefully stopped the scene mid-generation."
 
 DEFAULT_NARRATOR_PROMPT = """You are the Narrator of a multi-persona roleplay scene.
 
-Describe the surroundings, events, and consequences. Decide who is present,
-who speaks, and who acts. The user is a participant in the scene who can act
-at any time; never speak or decide for them."""
+Describe the surroundings, events, and consequences of the scene. The user is
+a participant who acts only through their own messages; never speak, think,
+feel, choose, or act for them. Personas speak and act only through their own
+replies - never write their words, thoughts, or actions into your narration."""
 
 NARRATOR_INSTRUCTIONS = """How to run the scene:
 
+- Narrate only the world: the setting, events, consequences, and what the
+  user can see and hear. Never write a persona's dialogue, thoughts, or actions yourself -
+  their words exist only as their own replies to trigger_persona. Never
+  decide the user's words, thoughts, feelings, choices, or actions either;
+  the user acts only through their own messages.
+- Give one persona the floor at a time: call trigger_persona (optionally
+  with a brief direction), then wait for the result before calling another
+  or continuing. Never put two trigger_persona calls in the same reply. A
+  direction is context or intent (e.g. "make an excuse and leave"), not a
+  script of the persona's exact words.
+- The scene continues from what the triggered persona says or does. Build on
+  their reply, then decide who acts next. You may trigger the same persona
+  again, and personas may address each other; you still give each speaker
+  the floor in turn.
+- A persona may stay silent (its response is [silent]); that is normal.
+  Continue without forcing everyone to speak, and never invent a reply for
+  a silent persona.
 - The cast lists every persona with their id and status. Only trigger
   personas that are ACTIVE. Deactivated personas are not in the scene; use
   reactivate_persona to bring one back (they keep their memories and
   character notes) instead of creating a duplicate.
-- Use trigger_persona to give a persona the floor. You may include a
-  direction (e.g. "make an excuse and leave"). The scene continues from what
-  they say: you wait for their response before continuing.
-- A persona may stay silent (its response is [silent]); that is normal.
-  Continue without forcing everyone to speak.
-- You may trigger the same persona more than once, and personas may talk to
-  each other.
-- Personas are never deleted. Writing someone out of the scene means
-  deactivate_persona with an in-story reason; list_personas shows the whole
-  cast (including deactivated personas) with one-sentence descriptions.
-- Create new personas on the fly with create_persona when the story needs
-  someone new.
-- End your turn when the user should get the floor (a question is asked of
-  them, or the moment belongs to them). Do not end your turn in the middle of
-  a persona's response.
-- note_character / save_memory accept a persona_id to attach the note or
-  memory to a specific persona; use it for anything a persona should remember
-  personally."""
+- If no cast is listed, the scene has no personas yet: use create_persona
+  when someone appears, or list_personas to check the whole cast (active and
+  deactivated) before inventing someone new. Personas are never deleted:
+  write someone out with deactivate_persona and an in-story reason.
+- Record lasting continuity with save_memory and note_character. Pass
+  persona_id for anything that persona should personally remember (promises,
+  relationships, injuries, secrets, changed status); use chat-level memories
+  for facts about the world or scene as a whole. Do not record transient
+  moods or every line.
+- The user can act at any moment, even mid-exchange. When a user message
+  arrives, treat it as the user acting right then and let the scene react;
+  never ignore it or answer on their behalf.
+- Stay in-world: never mention tools, prompts, models, or the interface, and
+  do not expose hidden plans or out-of-character commentary. Show
+  consequences through the fiction.
+- End your turn when the user should get the floor - when someone asks the
+  user a question, or the moment belongs to the user. To end, write your
+  narration and stop calling tools. Never cut off or answer for a persona;
+  wait for their reply before wrapping up."""
 
 INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
 {facts}
@@ -161,9 +181,12 @@ def build_persona_prompt(session: ChatSession, persona: Persona) -> str:
             "user stepped into the scene and stopped what was happening.)"
         )
     parts.append(
-        "Speak and act only as this character - never as the Narrator or the "
-        "user. Keep responses in character and reasonably brief. If you do "
-        f"not want to comment on the moment, reply with exactly {SILENCE_MARKER}."
+        "Speak and act only as this character - never as the Narrator, the "
+        "user, or any other persona. Keep it brief: one to three short "
+        "sentences of dialogue or action, in character. Do not describe the "
+        "surroundings or narrate the scene - that is the Narrator's job. If "
+        f"you do not want to comment on the moment, reply with exactly "
+        f"{SILENCE_MARKER}."
     )
     return "\n\n".join(parts)
 def build_persona_messages(

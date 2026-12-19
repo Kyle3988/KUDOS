@@ -3,6 +3,39 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.0.1 — 2026-12-19
+
+Bug fix release: scene voice discipline.
+
+- The Narrator no longer gets licence to speak for the personas. The default
+  direction ("decide who speaks") and the instructions now state the
+  division of labour explicitly: the Narrator describes the setting, events,
+  and consequences; every persona word, thought, and action exists only as
+  that persona's own `trigger_persona` reply. The rule lives in the shared
+  instructions, so it holds even with a custom scene prompt.
+- The role discipline now protects the **user** too: the ambiguous
+  "plus the user" wording is gone, and the Narrator never decides the
+  user's words, thoughts, feelings, choices, or actions — the user acts
+  only through their own messages.
+- The narrator instructions were tightened: give one persona the floor at a
+  time (`trigger_persona` once per reply, wait for the result before
+  continuing), treat a direction as intent rather than a script of exact
+  words, never fill in a `[silent]` reply, handle an empty cast
+  (`create_persona` / `list_personas`), distinguish persona memories from
+  world memories, treat mid-scene user messages as in-world acts, stay
+  in-world (no tool/prompt/interface/meta talk), and end the turn explicitly
+  by writing narration and stopping tool calls.
+- The `trigger_persona` tool description repeats the rule ("Every word a
+  persona speaks must go through this tool - never write their lines
+  yourself").
+- Persona turns must stay brief: "one to three short sentences of dialogue
+  or action, in character"; personas no longer describe the surroundings
+  (that is the Narrator's job).
+- Tests: prompt-content tests for the narrator rules (default + custom scene
+  prompt + empty cast + tool schema) and the persona brevity wording. Full
+  suite: 125 passed.
+- Plan: [meta/plans/2026-12-19_v1.0.1-scene-voice-discipline.md](plans/2026-12-19_v1.0.1-scene-voice-discipline.md)
+
 ## v1.0.0 — 2026-12-19
 
 Feature release: scene mode — a Narrator directing multiple personas.

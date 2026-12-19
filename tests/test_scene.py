@@ -290,9 +290,59 @@ async def test_narrator_prompt_exposes_the_cast_with_status():
     prompt = build_narrator_prompt(session)
     assert "rooftop party" in prompt
     assert DEFAULT_NARRATOR_PROMPT not in prompt
+    # An empty cast has no roster section but still explains how to populate it.
+    empty = ChatSession(title="Empty scene", system_prompt="", mode=MODE_SCENE)
+    empty_prompt = build_narrator_prompt(empty)
+    assert "The cast:" not in empty_prompt
+    assert "If no cast is listed" in empty_prompt
+    assert "create_persona" in empty_prompt
     # Interruption facts are surfaced to the Narrator.
     session.record_interruption(INTERRUPTION_FACT)
     assert INTERRUPTION_FACT in build_narrator_prompt(session)
+
+
+def test_narrator_prompt_forbids_speaking_for_personas():
+    """Persona words may only exist as the persona's own trigger replies."""
+    session = make_scene_session()
+    # The rule lives in the instructions, so it holds even when a custom
+    # scene prompt replaces the default direction.
+    session.scene_prompt = "A rooftop party in the rain."
+    prompt = build_narrator_prompt(session)
+    assert "Never write a persona's dialogue, thoughts, or actions yourself" in prompt
+    assert "their words exist only as their own replies" in prompt
+    # The narrator never speaks or decides for the user either.
+    assert "the user acts only through their own messages" in prompt
+    assert "decide the user's words, thoughts, feelings, choices, or actions" in prompt
+    # Triggers are sequential: the narrator waits for each persona's reply.
+    assert "Give one persona the floor at a time" in prompt
+    assert "wait for the result before calling another" in prompt
+    assert "Never put two trigger_persona calls in the same reply" in prompt
+    # Directions are intent, not a script of the persona's exact words.
+    assert "direction is context or intent" in prompt
+    # Silence is never filled in by the narrator.
+    assert "never invent a reply for" in prompt
+    # Turn-ending mechanics are explicit.
+    assert "narration and stop calling tools" in prompt
+    assert "wait for their reply before wrapping up" in prompt
+    # Lasting continuity guidance distinguishes persona vs. world memories.
+    assert "Record lasting continuity with save_memory and note_character" in prompt
+    assert "persona_id for anything that persona should personally remember" in prompt
+    assert "use chat-level memories" in prompt
+    # A user message arriving mid-scene is the user acting in-world.
+    assert "The user can act at any moment, even mid-exchange" in prompt
+    # Meta/out-of-character leakage is forbidden.
+    assert "never mention tools, prompts, models, or the interface" in prompt
+    # ...and in the default direction and the trigger tool description.
+    assert "never write their" in DEFAULT_NARRATOR_PROMPT
+    assert "acts only through their own messages" in DEFAULT_NARRATOR_PROMPT
+    from kudos.llm.tools import tool_schemas
+
+    trigger = next(
+        schema["function"]
+        for schema in tool_schemas()
+        if schema["function"]["name"] == "trigger_persona"
+    )
+    assert "never write their" in trigger["description"]
 
 
 async def test_persona_prompt_and_context():
@@ -316,6 +366,9 @@ async def test_persona_prompt_and_context():
     assert "Allergic to shellfish." in prompt
     assert "Lost the quarterly report." in prompt
     assert SILENCE_MARKER in prompt
+    # Persona turns stay short and never narrate the scene themselves.
+    assert "one to three short sentences" in prompt
+    assert "that is the Narrator's job" in prompt
 
     messages = build_persona_messages(session, kevin, "make an excuse and leave")
     assert messages[0]["role"] == "system"

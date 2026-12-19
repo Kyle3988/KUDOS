@@ -123,10 +123,11 @@ def tool_schemas() -> list[dict[str, Any]]:
                 "name": TOOL_TRIGGER_PERSONA,
                 "description": (
                     "Give a persona the floor: they respond to the current moment "
-                    "and the scene continues from what they say. Optionally include "
-                    "a direction (e.g. 'make an excuse and leave'). Only trigger "
-                    "active personas; the same persona can be triggered more than "
-                    "once."
+                    "and the scene continues from what they say. Every word a "
+                    "persona speaks must go through this tool - never write their "
+                    "lines yourself. Optionally include a direction (e.g. 'make an "
+                    "excuse and leave'). Only trigger active personas; the same "
+                    "persona can be triggered more than once."
                 ),
                 "parameters": {
                     "type": "object",
