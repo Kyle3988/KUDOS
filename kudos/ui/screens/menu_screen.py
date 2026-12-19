@@ -8,7 +8,7 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import Screen
 from textual.widgets import Button, DataTable, Footer, Header, Label
 
-from kudos.core.engine import ChatEngine
+from kudos.core.engine import create_engine
 from kudos.llm.client import OpenAICompatibleClient
 from kudos.ui.screens.chat_screen import ChatScreen
 from kudos.ui.screens.settings_screen import SettingsScreen
@@ -171,7 +171,7 @@ class MenuScreen(Screen):
         client = OpenAICompatibleClient(
             settings.normalized_endpoint(), settings.model, settings.api_key
         )
-        self.app.push_screen(ChatScreen(session, ChatEngine(client, session)))
+        self.app.push_screen(ChatScreen(session, create_engine(client, session)))
 
     def _delete_selected(self) -> None:
         chat_id = self._selected_chat_id()

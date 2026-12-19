@@ -15,11 +15,13 @@ from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown
 from textual.worker import Worker
 
 from kudos.core.engine import ChatEngine, EngineEvent
+from kudos.core.scene import SILENCE_MARKER, SceneEngine
 from kudos.core.session import ChatSession, Message
 from kudos.llm.client import LLMError
 from kudos.llm.events import (
     ContentDelta,
     MemorySaved,
+    PersonaRefused,
     ReasoningDelta,
     ToolActivity,
     TurnDone,
@@ -33,6 +35,11 @@ FLUSH_INTERVAL = 0.2
 TOOL_SUMMARY_TITLES = {
     "note_character": "Character note recorded",
     "save_memory": "Memory saved",
+    "trigger_persona": "Persona given the floor",
+    "create_persona": "Persona created",
+    "list_personas": "Cast listed",
+    "deactivate_persona": "Persona written out of the scene",
+    "reactivate_persona": "Persona brought back",
 }
 
 
@@ -122,6 +129,13 @@ class ChatScreen(Screen):
         background: $panel;
         border-left: solid $primary;
     }
+    .persona-msg {
+        width: 100%;
+        padding: 1 2;
+        margin-bottom: 1;
+        background: $panel;
+        border-left: solid $success;
+    }
     .thinking-container {
         width: 100%;
         margin-bottom: 1;
@@ -168,6 +182,9 @@ class ChatScreen(Screen):
         self._user_md: Markdown | None = None
         self._pending_text = ""
         self._last_flush = 0.0
+        # Speaker of the block currently streaming (None = Narrator/1:1
+        # assistant); deltas from a different speaker open a new block.
+        self._stream_speaker: str | None = None
 
     # -- layout -------------------------------------------------------------
 
@@ -199,22 +216,28 @@ class ChatScreen(Screen):
             for widget in self._widgets_for_message(message, results):
                 await box.mount(widget)
 
-    def _tool_results_by_call_id(self) -> dict[str, str]:
-        """Map tool_call_id -> result content so reloaded calls show results."""
+    def _tool_results_by_call_id(self) -> dict[str, tuple[str | None, str]]:
+        """Map tool_call_id -> (speaker, result content) for reload rendering.
+
+        ``speaker`` is set on speaker-attributed trigger results (a persona's
+        utterance or silence marker); those render as the persona's own block,
+        while plain results render inside the collapsed tool entry.
+        """
         return {
-            message.tool_call_id: message.content
+            message.tool_call_id: (message.speaker, message.content)
             for message in self.session.messages
             if message.role == "tool" and message.tool_call_id
         }
 
     def _widgets_for_message(
-        self, message: Message, results: dict[str, str]
+        self, message: Message, results: dict[str, tuple[str | None, str]]
     ) -> list[Widget]:
         """Transcript widgets for one persisted message (empty if not shown).
 
         Assistant tool calls pair with their ``role="tool"`` result messages
         via tool_call_id, reconstructing the same expandable entries the live
-        stream produced.
+        stream produced. Speaker-attributed results (scene triggers) render
+        as the persona's own block after the entry, exactly like live.
         """
         if message.role == "user":
             if message.content:
@@ -225,11 +248,33 @@ class ChatScreen(Screen):
             if message.content:
                 widgets.append(Markdown(message.content, classes="assistant-msg"))
             for call in message.tool_calls or []:
+                speaker, result = results.get(call.id, (None, ""))
+                # The utterance is the result, so the collapsed entry carries
+                # arguments only; the speech renders as the persona's block.
                 widgets.append(
-                    self._tool_entry(call.name, call.arguments, results.get(call.id, ""))
+                    self._tool_entry(call.name, call.arguments, "" if speaker else result)
                 )
+                if speaker is not None:
+                    widgets.extend(self._persona_widgets(speaker, result))
             return widgets
         return []
+
+    def _persona_widgets(self, persona_id: str, content: str) -> list[Widget]:
+        """Transcript widgets for one speaker-attributed trigger result."""
+        name = self._persona_name(persona_id)
+        text = content.strip()
+        if text.lower() == SILENCE_MARKER:
+            return [Markdown(f"**{name}** stays silent.", classes="system-msg")]
+        if not text:
+            return []
+        return [Markdown(f"**{name}:**\n{text}", classes="persona-msg")]
+
+    def _persona_name(self, persona_id: str) -> str:
+        """Display name for a persona id, falling back to the id itself."""
+        persona = self.session.persona_by_id(persona_id)
+        if persona is not None:
+            return persona.name
+        return persona_id
 
     def _tool_entry(self, name: str, arguments: str, result: str) -> Collapsible:
         """Collapsed-by-default transcript entry for one tool call.
@@ -261,11 +306,23 @@ class ChatScreen(Screen):
     # -- sending --------------------------------------------------------------
 
     async def action_submit_prompt(self) -> None:
-        if self._generating:
-            return
         input_widget = self.query_one("#user-input", TextArea)
         text = input_widget.text.strip()
         if not text:
+            return
+        if self._generating:
+            if isinstance(self.engine, SceneEngine):
+                # Butt in: the queued message is shown immediately and
+                # becomes the Narrator's next input when the current persona
+                # finishes (guaranteed, no exceptions).
+                input_widget.clear()
+                self.engine.queue_message(text)
+                await self._mount_scrolled(
+                    Markdown(
+                        f"**You:**\n{text}\n*(queued - the Narrator responds next)*",
+                        classes="user-msg",
+                    )
+                )
             return
         input_widget.clear()
         self._pending_text = text
@@ -289,13 +346,14 @@ class ChatScreen(Screen):
             self._end_turn()
 
     async def _on_event(self, event: EngineEvent) -> None:
-        if isinstance(event, ReasoningDelta):
-            self._reasoning_buf += event.text
-            await self._ensure_reasoning_widget()
-            await self._maybe_flush()
-        elif isinstance(event, ContentDelta):
-            self._content_buf += event.text
-            await self._ensure_content_widget()
+        if isinstance(event, ReasoningDelta | ContentDelta):
+            await self._switch_speaker_block(event.speaker)
+            if isinstance(event, ReasoningDelta):
+                self._reasoning_buf += event.text
+                await self._ensure_reasoning_widget()
+            else:
+                self._content_buf += event.text
+                await self._ensure_content_widget()
             await self._maybe_flush()
         elif isinstance(event, ToolActivity):
             await self._flush_stream()
@@ -305,11 +363,29 @@ class ChatScreen(Screen):
             )
         elif isinstance(event, MemorySaved):
             await self._add_system_message(f"Memory saved: {event.content}")
+        elif isinstance(event, PersonaRefused):
+            await self._flush_stream()
+            self._reset_round()
+            await self._add_system_message(f"**{event.name}** stays silent.")
         elif isinstance(event, TurnDone):
             await self._flush_stream()
             self._reset_round()
 
     # -- streaming widgets ----------------------------------------------------
+
+    async def _switch_speaker_block(self, speaker: str | None) -> None:
+        """Close the current streaming block when the speaker changes.
+
+        In Scene mode deltas alternate between the Narrator (``None``) and
+        persona ids; each speaker gets its own transcript block. In 1:1
+        chats every delta carries ``None`` and one block stays open.
+        """
+        if speaker == self._stream_speaker:
+            return
+        if self._content_md is not None or self._reasoning_md is not None:
+            await self._flush_stream()
+            self._reset_round()
+        self._stream_speaker = speaker
 
     async def _ensure_reasoning_widget(self) -> None:
         if self._reasoning_md is not None:
@@ -325,7 +401,8 @@ class ChatScreen(Screen):
     async def _ensure_content_widget(self) -> None:
         if self._content_md is not None:
             return
-        self._content_md = Markdown("", classes="assistant-msg")
+        classes = "assistant-msg" if self._stream_speaker is None else "persona-msg"
+        self._content_md = Markdown("", classes=classes)
         await self._mount_scrolled(self._content_md)
 
     async def _maybe_flush(self) -> None:
@@ -339,7 +416,11 @@ class ChatScreen(Screen):
         if self._reasoning_md is not None and self._reasoning_buf:
             await self._reasoning_md.update(self._reasoning_buf)
         if self._content_md is not None and self._content_buf:
-            await self._content_md.update(self._content_buf)
+            text = self._content_buf
+            if self._stream_speaker is not None:
+                name = self._persona_name(self._stream_speaker)
+                text = f"**{name}:**\n{text}"
+            await self._content_md.update(text)
         self._last_flush = time.monotonic()
         if at_bottom:
             box.scroll_end(animate=False)
@@ -351,6 +432,7 @@ class ChatScreen(Screen):
         self._content_md = None
         self._reasoning_md = None
         self._reasoning_box = None
+        self._stream_speaker = None
 
     # -- interruption and completion -------------------------------------------
 
@@ -370,7 +452,6 @@ class ChatScreen(Screen):
         await self._add_system_message("Generation interrupted.")
 
     def _end_turn(self) -> None:
-        self._generating = False
         self._pending_text = ""
         self._reset_round()
         self._user_md = None
@@ -379,14 +460,25 @@ class ChatScreen(Screen):
         self._save_chat(silent=True)
 
     def _set_generating(self, generating: bool) -> None:
+        # Single source of truth for the flag: the butt-in guard in
+        # action_submit_prompt and the Stop button both rely on it.
+        self._generating = generating
         self.query_one("#send-btn", Button).disabled = generating
         self.query_one("#stop-btn", Button).disabled = not generating
         if not generating:
             self.query_one("#user-input", TextArea).focus()
 
     def action_stop_generation(self) -> None:
-        if self._worker is not None and not self._worker.is_finished:
-            self._worker.cancel()
+        worker = self._worker
+        if worker is None or worker.is_finished:
+            return
+        if isinstance(self.engine, SceneEngine):
+            # Graceful in-world stop: the engine notices between streamed
+            # events, keeps the partial output, records the interruption
+            # fact, and ends the turn itself (no rollback).
+            self.engine.stop()
+            return
+        worker.cancel()
 
     # -- buttons ----------------------------------------------------------------
 

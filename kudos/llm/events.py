@@ -12,16 +12,26 @@ from dataclasses import dataclass
 
 @dataclass
 class ReasoningDelta:
-    """A fragment of the model's native reasoning (thinking) output."""
+    """A fragment of the model's native reasoning (thinking) output.
+
+    `speaker` is the persona id when a Scene-mode persona is generating;
+    ``None`` means the Narrator (or a 1:1 chat assistant).
+    """
 
     text: str
+    speaker: str | None = None
 
 
 @dataclass
 class ContentDelta:
-    """A fragment of the model's visible reply."""
+    """A fragment of the model's visible reply.
+
+    `speaker` carries the same attribution as :attr:`ReasoningDelta.speaker`
+    so the UI can tell Narrator narration from persona speech while streaming.
+    """
 
     text: str
+    speaker: str | None = None
 
 
 @dataclass
@@ -67,3 +77,17 @@ class TurnDone:
     """The assistant finished its turn; `reply` is the final visible text."""
 
     reply: str
+
+
+@dataclass
+class PersonaRefused:
+    """A Scene-mode persona chose not to comment on the moment.
+
+    Refusal is intended behaviour (no "everyone must speak" effect): the
+    engine detected the persona's silence marker, recorded it (attributed to
+    the persona) as the trigger's result so the Narrator learns the persona
+    stayed silent, and announced it to the UI.
+    """
+
+    persona_id: str
+    name: str

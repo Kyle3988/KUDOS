@@ -17,6 +17,7 @@ from kudos.llm.client import OpenAICompatibleClient
 from kudos.llm.events import (
     ContentDelta,
     MemorySaved,
+    PersonaRefused,
     ReasoningDelta,
     ToolActivity,
     ToolCallDelta,
@@ -24,7 +25,9 @@ from kudos.llm.events import (
 )
 from kudos.llm.tools import TOOL_NOTE_CHARACTER, TOOL_SAVE_MEMORY, execute_tool, tool_schemas
 
-EngineEvent = ReasoningDelta | ContentDelta | ToolActivity | MemorySaved | TurnDone
+EngineEvent = (
+    ReasoningDelta | ContentDelta | ToolActivity | MemorySaved | TurnDone | PersonaRefused
+)
 EventCallback = Callable[[EngineEvent], Awaitable[None]]
 
 # Approximate token budget before old messages get summarized away.
@@ -209,3 +212,19 @@ class ChatEngine:
     @staticmethod
     def _estimate_tokens(messages: list[Message]) -> int:
         return sum(max(1, len(message.content.split()) * 4 // 3) for message in messages)
+
+
+def create_engine(
+    client: OpenAICompatibleClient, session: ChatSession
+) -> ChatEngine:
+    """Build the engine matching a session's conversation mode.
+
+    1:1 chats get the plain :class:`ChatEngine`; Scene chats get the
+    :class:`~kudos.core.scene.SceneEngine` that orchestrates the narrator and
+    the persona cast. Imported lazily to avoid a circular import.
+    """
+    if session.is_scene():
+        from kudos.core.scene import SceneEngine
+
+        return SceneEngine(client, session)
+    return ChatEngine(client, session)

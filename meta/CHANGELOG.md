@@ -3,6 +3,54 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.0.0 — 2026-12-19
+
+Feature release: scene mode — a Narrator directing multiple personas.
+
+- New **Scene** conversation mode alongside 1:1 chat. The setup screen gains
+  a mode selector and a **Scene settings…** editor (on the always-visible
+  mode row) for the scene system prompt and upfront persona creation.
+- **Narrator orchestration** (`kudos/core/scene.py`): the Narrator streams
+  narration and calls on personas via the `trigger_persona` tool (optional
+  in-scene direction); the engine waits for each persona's output, feeds it
+  back, and lets the Narrator continue from it. The same persona can be
+  triggered repeatedly; generation ends when the user gets the floor.
+- **Personas may stay silent**: refusing to comment is intended behaviour —
+  the engine records it as a silence marker and the UI shows
+  "{name} stays silent".
+- **Cast management tools**: the Narrator can `create_persona` on the fly,
+  `list_personas` (all personas, including deactivated, with one-sentence
+  descriptions), `deactivate_persona` (with an in-story reason), and
+  `reactivate_persona`. Personas are never deleted; deactivated personas
+  keep their memories and character notes, and the Narrator's context always
+  exposes the currently active cast.
+- **Butt-ins**: typing while generation runs queues the message (shown
+  immediately, marked *queued*); it is guaranteed to become the Narrator's
+  next input when the current round finishes — even mid wrap-up, which earns
+  one extra Narrator round instead of ending the turn.
+- **Graceful Stop in scenes**: Stop interrupts between streamed events,
+  keeps the partial output, records an in-world interruption fact that
+  persists across reload and is shown to the Narrator (and personas) on the
+  next turn, and fills any remaining tool results so the history stays
+  protocol-valid. The 1:1 cancel-and-rollback path is unchanged.
+- **Storage**: per-chat JSON keeps personas (with their own memories/notes)
+  separate from the transcript; utterances are attributed by stable persona
+  id on the trigger's tool-result message. Old 1:1 saves load unchanged
+  (missing keys default to chat mode).
+- **Transcript UI**: speaker-attributed streaming blocks — Narrator text in
+  assistant blocks, persona speech in its own labelled block; scene tool
+  calls render as collapsed entries with scene-aware titles, identical live
+  and on reload.
+- Bug fix: `ChatScreen._generating` was never set to `True` (the
+  re-send guard was dead code); `_set_generating` is now the single source
+  of truth, which the butt-in guard relies on.
+- Tests: 20 engine tests (orchestration, refusal, re-trigger, cast tools,
+  activation states, butt-in queueing, stop semantics, stop-fact
+  persistence, reload attribution, legacy compatibility, round cap) and
+  7 UI tests (scene editor, streaming blocks, butt-in, graceful Stop,
+  reload rendering). Full suite: 124 passed.
+- Plan: [meta/plans/2026-12-17_v1.0.0-scene-multi-persona.md](plans/2026-12-17_v1.0.0-scene-multi-persona.md)
+
 ## v0.3.0 — 2026-12-18
 
 Feature release: expandable tool-call details in the transcript.

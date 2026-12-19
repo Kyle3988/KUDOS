@@ -1,0 +1,590 @@
+"""Scene mode: the Narrator directs a cast of Personas via tool calls.
+
+A Scene chat keeps the 1:1 chat engine intact and adds an orchestration loop
+on top of it (:class:`SceneEngine`):
+
+- The **Narrator** is the assistant: it describes the scene and decides who
+  acts. It triggers personas through ``trigger_persona`` tool calls,
+  optionally with extra direction ("make an excuse and leave").
+- The engine **waits for each triggered persona's output** and feeds it back
+  as the tool result, so the Narrator continues from what they said. A persona
+  may refuse to comment (it replies with the ``[silent]`` marker); that is
+  intended behaviour, not an error.
+- Cast management tools (``create_persona`` / ``list_personas`` /
+  ``deactivate_persona`` / ``reactivate_persona``) let the Narrator grow and
+  prune the scene. Personas are **never deleted**: deactivation only flips
+  their ``active`` flag; memories and character notes survive.
+- **Butt-ins**: user messages queued while generation runs are guaranteed to
+  be the Narrator's next input (delivered at the next round boundary).
+- **Stop**: a graceful in-world interruption. Partial output is kept, an
+  interruption fact is recorded on the session (persisted across reloads),
+  and the Narrator reacts to it in-world on the next turn.
+
+Attribution: a persona's utterance is stored as the ``trigger_persona`` tool
+result with ``speaker=<persona id>`` (stable across reloads; the transcript
+renders it as ``persona:kevin``). The Narrator's own text carries no speaker.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from kudos.core.engine import ChatEngine, EventCallback
+from kudos.core.session import ChatSession, MemoryEntry, Message, Persona, ToolCall
+from kudos.llm.client import OpenAICompatibleClient
+from kudos.llm.events import (
+    ContentDelta,
+    MemorySaved,
+    PersonaRefused,
+    ReasoningDelta,
+    ToolActivity,
+    ToolCallDelta,
+    TurnDone,
+)
+from kudos.llm.tools import (
+    TOOL_CREATE_PERSONA,
+    TOOL_DEACTIVATE_PERSONA,
+    TOOL_LIST_PERSONAS,
+    TOOL_NOTE_CHARACTER,
+    TOOL_REACTIVATE_PERSONA,
+    TOOL_SAVE_MEMORY,
+    TOOL_TRIGGER_PERSONA,
+    execute_tool,
+    tool_schemas,
+)
+
+SILENCE_MARKER = "[silent]"
+"""The exact reply a persona uses to refuse to comment on the moment."""
+
+MAX_SCENE_ROUNDS = 8
+"""Safety bound on Narrator rounds within one user turn (defensive cap)."""
+
+INTERRUPTION_FACT = "The user forcefully stopped the scene mid-generation."
+"""The in-world fact recorded whenever the user presses Stop mid-generation."""
+
+DEFAULT_NARRATOR_PROMPT = """You are the Narrator of a multi-persona roleplay scene.
+
+Describe the surroundings, events, and consequences. Decide who is present,
+who speaks, and who acts. The user is a participant in the scene who can act
+at any time; never speak or decide for them."""
+
+NARRATOR_INSTRUCTIONS = """How to run the scene:
+
+- The cast lists every persona with their id and status. Only trigger
+  personas that are ACTIVE. Deactivated personas are not in the scene; use
+  reactivate_persona to bring one back (they keep their memories and
+  character notes) instead of creating a duplicate.
+- Use trigger_persona to give a persona the floor. You may include a
+  direction (e.g. "make an excuse and leave"). The scene continues from what
+  they say: you wait for their response before continuing.
+- A persona may stay silent (its response is [silent]); that is normal.
+  Continue without forcing everyone to speak.
+- You may trigger the same persona more than once, and personas may talk to
+  each other.
+- Personas are never deleted. Writing someone out of the scene means
+  deactivate_persona with an in-story reason; list_personas shows the whole
+  cast (including deactivated personas) with one-sentence descriptions.
+- Create new personas on the fly with create_persona when the story needs
+  someone new.
+- End your turn when the user should get the floor (a question is asked of
+  them, or the moment belongs to them). Do not end your turn in the middle of
+  a persona's response.
+- note_character / save_memory accept a persona_id to attach the note or
+  memory to a specific persona; use it for anything a persona should remember
+  personally."""
+
+INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
+{facts}
+React to an interruption in-world: the user stepped into the scene and
+stopped whatever was happening (e.g. stepping between two personas to break
+up a fight). Never mention the interface, generation, or buttons."""
+
+
+def build_narrator_prompt(session: ChatSession) -> str:
+    """System prompt for the Narrator: scene direction + cast + rules."""
+    parts = [session.scene_prompt.strip() or DEFAULT_NARRATOR_PROMPT]
+    if session.personas:
+        parts.append(_roster_section(session))
+    parts.append(NARRATOR_INSTRUCTIONS)
+    if session.memories:
+        memories = "\n".join(f"- {memory.content}" for memory in session.memories)
+        parts.append("Long-term memories of the scene:\n" + memories)
+    if session.character_notes:
+        notes = "\n".join(f"- {note}" for note in session.character_notes)
+        parts.append("Character notes:\n" + notes)
+    if session.interruption_facts:
+        facts = "\n".join(f"- {fact}" for fact in session.interruption_facts[-5:])
+        parts.append(INTERRUPTION_INSTRUCTION.format(facts=facts))
+    return "\n\n".join(parts)
+
+
+def _roster_section(session: ChatSession) -> str:
+    """The cast with ids, active status, and one-sentence descriptions."""
+    lines = ["The cast:"]
+    for persona in session.personas:
+        if persona.active:
+            status = "ACTIVE, in the scene"
+        else:
+            status = "deactivated, not in the scene"
+        line = f"- {persona.id} ({persona.name}) - {status}"
+        if persona.description:
+            line += f": {persona.description}"
+        if not persona.active and persona.deactivated_reason:
+            line += f" [left: {persona.deactivated_reason}]"
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def format_roster(session: ChatSession) -> str:
+    """Human/tool-facing roster used by the list_personas tool result."""
+    return _roster_section(session)
+
+
+def build_persona_prompt(session: ChatSession, persona: Persona) -> str:
+    """System prompt for one persona: who they are and how to behave."""
+    parts = [
+        f"You are {persona.name}, a character in a roleplay scene. "
+        "Stay in character at all times."
+    ]
+    if persona.description:
+        parts.append(f"About you: {persona.description}")
+    if persona.character_notes:
+        notes = "\n".join(f"- {note}" for note in persona.character_notes)
+        parts.append("Your character notes:\n" + notes)
+    if persona.memories:
+        memories = "\n".join(f"- {memory.content}" for memory in persona.memories)
+        parts.append("Your memories:\n" + memories)
+    if session.interruption_facts:
+        facts = "\n".join(f"- {fact}" for fact in session.interruption_facts[-5:])
+        parts.append(
+            "Recent scene events:\n" + facts + "\n(An interruption means the "
+            "user stepped into the scene and stopped what was happening.)"
+        )
+    parts.append(
+        "Speak and act only as this character - never as the Narrator or the "
+        "user. Keep responses in character and reasonably brief. If you do "
+        f"not want to comment on the moment, reply with exactly {SILENCE_MARKER}."
+    )
+    return "\n\n".join(parts)
+def build_persona_messages(
+    session: ChatSession, persona: Persona, direction: str
+) -> list[dict[str, Any]]:
+    """Context for one persona round: who they are + what happened so far.
+
+    The persona sees the transcript with every speaker labelled (Narrator and
+    other personas), then the Narrator's direction for this moment. Tool
+    plumbing messages from the Narrator's rounds are omitted; the persona's
+    own past utterances are included (they live in ``trigger_persona`` tool
+    results attributed by speaker).
+    """
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": build_persona_prompt(session, persona)}
+    ]
+    for message in session.messages:
+        if message.role == "user":
+            if message.content:
+                messages.append({"role": "user", "content": message.content})
+        elif message.role == "assistant":
+            if message.content:
+                messages.append(
+                    {"role": "assistant", "content": f"Narrator: {message.content}"}
+                )
+        elif message.role == "tool" and message.speaker == persona.id:
+            # This persona's own past utterance (from an earlier trigger).
+            messages.append({"role": "assistant", "content": message.content})
+    guidance = direction.strip() or "Continue the scene in character."
+    messages.append({"role": "user", "content": f"[Narrator direction] {guidance}"})
+    return messages
+
+
+class SceneEngine(ChatEngine):
+    """Scene-mode engine: the Narrator orchestrates personas until the user
+    gets the floor.
+
+    Adds three controls on top of :class:`ChatEngine`:
+
+    - :meth:`queue_message` - butt in while generation runs; the queued text
+      becomes the Narrator's next input, guaranteed.
+    - :meth:`stop` - graceful in-world interruption: partial output is kept,
+      an interruption fact is recorded, and the turn ends cleanly (no
+      rollback, unlike task cancellation).
+    """
+
+    def __init__(self, client: OpenAICompatibleClient, session: ChatSession):
+        super().__init__(client, session)
+        self._interrupt_queue: list[str] = []
+        self._stop_requested = False
+
+    # -- public controls ------------------------------------------------------
+
+    def queue_message(self, text: str) -> None:
+        """Queue a user butt-in for the Narrator's next input."""
+        cleaned = text.strip()
+        if cleaned:
+            self._interrupt_queue.append(cleaned)
+
+    @property
+    def has_queued_messages(self) -> bool:
+        return bool(self._interrupt_queue)
+
+    def stop(self) -> None:
+        """Request a graceful stop of the running generation.
+
+        The loop notices between streamed events, keeps any partial output,
+        records the in-world interruption fact, and ends the turn. Queued
+        butt-ins are dropped: Stop means "halt everything".
+        """
+        self._stop_requested = True
+        self._interrupt_queue.clear()
+
+    @property
+    def stop_requested(self) -> bool:
+        return self._stop_requested
+
+    # -- context ---------------------------------------------------------------
+
+    def _system_prompt(self) -> str:
+        """The Narrator's system prompt: scene direction + cast + rules."""
+        return build_narrator_prompt(self.session)
+
+    # -- scene turn loop --------------------------------------------------------
+
+    async def _tool_loop(self, on_event: EventCallback) -> str:
+        self._stop_requested = False
+        reply = ""
+        for _round in range(MAX_SCENE_ROUNDS):
+            if self._stop_requested:
+                return await self._finish_stop(on_event, reply)
+            # Butt-ins queued during the previous round are the Narrator's
+            # next input, guaranteed (no exceptions).
+            self._flush_interrupts()
+            messages = self._build_messages()
+            content_parts, calls, stopped = await self._stream(
+                messages, tools=tool_schemas(), speaker=None, on_event=on_event
+            )
+            reply = "".join(content_parts).strip()
+            if stopped:
+                if reply:
+                    self.session.messages.append(Message("assistant", reply))
+                    self.session.touch()
+                return await self._finish_stop(on_event, reply)
+            if not calls:
+                self.session.messages.append(Message("assistant", reply))
+                self.session.touch()
+                if self._interrupt_queue:
+                    # The user butt in while the Narrator was wrapping up;
+                    # deliver it and give the Narrator one more round.
+                    continue
+                await on_event(TurnDone(reply))
+                return reply
+            self.session.messages.append(Message("assistant", reply, tool_calls=calls))
+            for call in calls:
+                await self._run_scene_tool(call, on_event)
+        # Round cap exhausted; ask once more without tools so the turn ends.
+        if self._stop_requested:
+            return await self._finish_stop(on_event, reply)
+        messages = self._build_messages()
+        fallback = (await self.client.complete(messages)).strip()
+        self.session.messages.append(Message("assistant", fallback))
+        self.session.touch()
+        await on_event(TurnDone(fallback))
+        return fallback
+
+    async def _stream(
+        self,
+        messages: list[dict[str, Any]],
+        *,
+        tools: list[dict[str, Any]] | None,
+        speaker: str | None,
+        on_event: EventCallback,
+    ) -> tuple[list[str], list[ToolCall], bool]:
+        """Consume one streamed round; returns (content parts, tool calls, stopped).
+
+        Events are re-emitted with the `speaker` attribution so the UI can
+        tell Narrator narration from persona speech. A pending Stop is
+        noticed between events: the stream is closed early and `stopped`
+        comes back True.
+        """
+        content_parts: list[str] = []
+        pending: dict[int, dict[str, Any]] = {}
+        stopped = False
+        stream = self.client.stream(messages, tools=tools)
+        try:
+            async for event in stream:
+                if self._stop_requested:
+                    stopped = True
+                    break
+                if isinstance(event, ReasoningDelta):
+                    await on_event(ReasoningDelta(event.text, speaker=speaker))
+                elif isinstance(event, ContentDelta):
+                    content_parts.append(event.text)
+                    await on_event(ContentDelta(event.text, speaker=speaker))
+                elif isinstance(event, ToolCallDelta):
+                    slot = pending.setdefault(
+                        event.index, {"id": "", "name": "", "arguments": ""}
+                    )
+                    if event.call_id:
+                        slot["id"] = event.call_id
+                    if event.name:
+                        slot["name"] = event.name
+                    slot["arguments"] += event.arguments
+        finally:
+            await stream.aclose()
+        calls = [
+            ToolCall(
+                id=slot["id"] or f"call_{index}",
+                name=slot["name"],
+                arguments=slot["arguments"],
+            )
+            for index, slot in sorted(pending.items())
+            if slot["name"]
+        ]
+        return content_parts, calls, stopped
+
+    def _flush_interrupts(self) -> None:
+        """Append queued butt-ins to the transcript as user messages."""
+        if not self._interrupt_queue:
+            return
+        queued, self._interrupt_queue = self._interrupt_queue, []
+        for text in queued:
+            self.session.messages.append(Message("user", text))
+        self.session.touch()
+
+    async def _finish_stop(self, on_event: EventCallback, partial_reply: str) -> str:
+        """Record the interruption fact and end the turn cleanly.
+
+        Callers record any partial reply themselves before calling this, so
+        nothing is appended here (no double-append of the Narrator's text).
+        """
+        self.session.record_interruption(INTERRUPTION_FACT)
+        await on_event(TurnDone(partial_reply))
+        return partial_reply
+
+    # -- tool execution ---------------------------------------------------------
+
+    async def _run_scene_tool(self, call: ToolCall, on_event: EventCallback) -> None:
+        """Execute one Narrator tool call, applying scene side effects."""
+        if self._stop_requested:
+            # Keep the history protocol-valid: every tool call gets a result.
+            self.session.messages.append(
+                Message(
+                    "tool",
+                    "Skipped: the user stopped the scene.",
+                    tool_call_id=call.id,
+                )
+            )
+            return
+        if call.name == TOOL_TRIGGER_PERSONA:
+            await self._run_trigger(call, on_event)
+            return
+        result = execute_tool(call.name, call.arguments)
+        if not result.ok:
+            result_text = f"Error: {result.message}"
+        else:
+            memory, override = self._apply_tool_effect(call.name, result.data or {})
+            if memory:
+                await on_event(MemorySaved(memory))
+            result_text = override or result.message
+        await on_event(
+            ToolActivity(
+                name=call.name,
+                call_id=call.id,
+                arguments=call.arguments,
+                result=result_text,
+            )
+        )
+        self.session.messages.append(
+            Message("tool", result_text, tool_call_id=call.id)
+        )
+
+    def _apply_tool_effect(
+        self, name: str, data: dict[str, Any]
+    ) -> tuple[str | None, str | None]:
+        """Apply one non-trigger tool's side effects.
+
+        Returns ``(memory_to_announce, result_text_override)``: the memory is
+        a chat-level ``save_memory`` content to emit as ``MemorySaved``
+        (persona-level memories stay silent - the persona owns them), and the
+        override replaces the default result message with scene-aware text.
+        """
+        if name == TOOL_NOTE_CHARACTER:
+            note = str(data.get("note", ""))
+            persona = self._resolve_persona(data.get("persona_id"))
+            if persona is not None:
+                persona.add_character_note(note)
+            else:
+                self.session.add_character_note(note)
+            self.session.touch()
+            return None, None
+        if name == TOOL_SAVE_MEMORY:
+            content = str(data.get("content", ""))
+            persona = self._resolve_persona(data.get("persona_id"))
+            if persona is not None:
+                persona.add_memory(MemoryEntry(content))
+                return None, None
+            if content and all(
+                memory.content != content for memory in self.session.memories
+            ):
+                self.session.memories.append(MemoryEntry(content))
+                self.session.touch()
+                return content, None
+            return None, None
+        if name == TOOL_LIST_PERSONAS:
+            if not self.session.personas:
+                return None, "The cast is empty. Use create_persona to add someone."
+            return None, format_roster(self.session)
+        if name == TOOL_CREATE_PERSONA:
+            persona = self.session.add_persona(
+                str(data.get("name", "")), str(data.get("description", ""))
+            )
+            data["persona_id"] = persona.id
+            return None, (
+                f"Created persona '{persona.name}' (id: {persona.id}). "
+                "They are active in the scene."
+            )
+        if name == TOOL_DEACTIVATE_PERSONA:
+            persona = self._resolve_persona(data.get("persona_id"))
+            if persona is None:
+                return None, (
+                    f"Error: No persona '{data.get('persona_id')}'. "
+                    "Use list_personas to see the cast."
+                )
+            if not persona.active:
+                return None, (
+                    f"{persona.name} was already deactivated. They keep their "
+                    "memories and can be reactivated."
+                )
+            persona.active = False
+            persona.deactivated_reason = str(data.get("reason", ""))
+            self.session.touch()
+            reason = persona.deactivated_reason or "no reason given"
+            return None, (
+                f"{persona.name} is now deactivated ({reason}). They are out "
+                "of the scene but keep their memories and character notes; "
+                "reactivate_persona brings them back."
+            )
+        if name == TOOL_REACTIVATE_PERSONA:
+            persona = self._resolve_persona(data.get("persona_id"))
+            if persona is None:
+                return None, (
+                    f"Error: No persona '{data.get('persona_id')}'. "
+                    "Use list_personas to see the cast."
+                )
+            if persona.active:
+                return None, f"{persona.name} is already active in the scene."
+            persona.active = True
+            persona.deactivated_reason = ""
+            self.session.touch()
+            return None, f"{persona.name} is back in the scene and active."
+        return None, None
+
+    async def _run_trigger(self, call: ToolCall, on_event: EventCallback) -> None:
+        """Run one trigger_persona call: validate, stream the persona, record."""
+        result = execute_tool(call.name, call.arguments)
+        if not result.ok:
+            await self._record_tool_result(
+                call, f"Error: {result.message}", speaker=None, on_event=on_event
+            )
+            return
+        persona_id = str((result.data or {}).get("persona_id", ""))
+        direction = str((result.data or {}).get("direction", ""))
+        persona = self.session.persona_by_id(persona_id)
+        if persona is None:
+            persona = self.session.find_persona_by_name(persona_id)
+        if persona is None:
+            await self._record_tool_result(
+                call,
+                f"Error: No persona '{persona_id}'. Use list_personas to see the cast.",
+                speaker=None,
+                on_event=on_event,
+            )
+            return
+        if not persona.active:
+            reason = persona.deactivated_reason or "left the scene"
+            await self._record_tool_result(
+                call,
+                f"Error: {persona.name} is not in the scene (deactivated: {reason}). "
+                "Use reactivate_persona to bring them back.",
+                speaker=None,
+                on_event=on_event,
+            )
+            return
+        # The entry appears before the persona speaks so live streaming and
+        # reload rendering show the same order (entry, then persona block).
+        # The result is speaker-attributed (the utterance), so the collapsed
+        # entry carries no result text; the transcript renders the utterance
+        # as the persona's own block.
+        await on_event(
+            ToolActivity(
+                name=call.name,
+                call_id=call.id,
+                arguments=call.arguments,
+                result="",
+            )
+        )
+        # The persona speaks now; the Narrator waits for this output.
+        utterance, stopped = await self._persona_round(persona, direction, on_event)
+        if stopped:
+            speaker = persona.id if utterance.strip() else None
+            text = utterance.strip() or "The user forcefully stopped the scene."
+        elif not utterance.strip() or utterance.strip().lower() == SILENCE_MARKER:
+            # Refusal is intended behaviour: the persona stays silent.
+            speaker = persona.id
+            text = SILENCE_MARKER
+            await on_event(PersonaRefused(persona.id, persona.name))
+        else:
+            speaker = persona.id
+            text = utterance.strip()
+        self.session.messages.append(
+            Message("tool", text, tool_call_id=call.id, speaker=speaker)
+        )
+        self.session.touch()
+
+    async def _persona_round(
+        self, persona: Persona, direction: str, on_event: EventCallback
+    ) -> tuple[str, bool]:
+        """Stream one persona's response; returns (text, stopped)."""
+        messages = build_persona_messages(self.session, persona, direction)
+        content_parts, _calls, stopped = await self._stream(
+            messages, tools=None, speaker=persona.id, on_event=on_event
+        )
+        return "".join(content_parts), stopped
+
+    async def _record_tool_result(
+        self,
+        call: ToolCall,
+        text: str,
+        *,
+        speaker: str | None,
+        on_event: EventCallback,
+    ) -> None:
+        """Append the tool result message and emit its activity event.
+
+        For triggers whose result is speaker-attributed (the utterance or the
+        silence marker), the activity carries an empty result: the transcript
+        renders that text as the persona's own block, so the collapsed tool
+        entry shows only the arguments - live and on reload alike.
+        """
+        activity_result = "" if speaker else text
+        await on_event(
+            ToolActivity(
+                name=call.name,
+                call_id=call.id,
+                arguments=call.arguments,
+                result=activity_result,
+            )
+        )
+        self.session.messages.append(
+            Message("tool", text, tool_call_id=call.id, speaker=speaker)
+        )
+        self.session.touch()
+
+    def _resolve_persona(self, reference: Any) -> Persona | None:
+        """Find a persona by stable id, falling back to a case-insensitive name."""
+        text = str(reference or "").strip()
+        if not text:
+            return None
+        persona = self.session.persona_by_id(text)
+        if persona is None:
+            persona = self.session.find_persona_by_name(text)
+        return persona
