@@ -24,6 +24,8 @@ def test_linux_xdg_defaults(tmp_path, monkeypatch):
     assert paths.get_settings_path() == tmp_path / "xdg-c" / "kudos" / "settings.json"
     assert paths.get_chats_dir() == tmp_path / "xdg-d" / "kudos" / "chats"
     assert paths.get_prompts_dir() == tmp_path / "xdg-d" / "kudos" / "prompts"
+    assert paths.get_templates_path() == tmp_path / "xdg-d" / "kudos" / "templates.json"
+    assert paths.templates_path() == paths.get_templates_path()
 
 
 def test_linux_xdg_fallback_without_env(tmp_path, monkeypatch):
@@ -157,3 +159,61 @@ async def test_app_startup_migrates_legacy_and_lists_saved_chat(tmp_path, monkey
         await pilot.pause()
         assert len(app.storage.list_chats()) == 1
         assert app.storage.list_chats()[0].title == "Migrated"
+
+
+def test_app_startup_migrates_legacy_prompts_and_scene_to_templates(
+    tmp_path, monkeypatch
+):
+    from kudos.core.templates import list_user_templates, template_by_name
+    from kudos.ui.app import KudosApp
+
+    legacy = tmp_path / "legacy-root"
+    (legacy / "prompts").mkdir(parents=True)
+    (legacy / "prompts" / "Tea Expert.md").write_text(
+        "You are a tea expert.", encoding="utf-8"
+    )
+    legacy_settings = {
+        "model": "migrated-model",
+        "default_prompt": "custom",
+        "default_prompt_text": "Be concise.",
+        "mode": "scene",
+        "scene_prompt": "A rooftop party in the rain.",
+        "scene_personas": [
+            {"name": "Maya", "description": "A sharp-tongued journalist."}
+        ],
+    }
+    (legacy / "settings.json").write_text(
+        json.dumps(legacy_settings), encoding="utf-8"
+    )
+    monkeypatch.setattr(paths, "PROJECT_ROOT", legacy)
+    config = tmp_path / "app-config"
+    data = tmp_path / "app-data"
+    monkeypatch.setenv("KUDOS_CONFIG_DIR", str(config))
+    monkeypatch.setenv("KUDOS_DATA_DIR", str(data))
+
+    app = KudosApp()
+    assert app.settings.model == "migrated-model"
+    assert app.settings.default_template == "Default scene"
+    templates_file = data / "templates.json"
+    assert templates_file.exists()
+    assert [t.name for t in list_user_templates(templates_file)] == [
+        "Default scene",
+        "Tea Expert",
+    ]
+    scene = template_by_name("Default scene", templates_file)
+    assert scene is not None
+    assert scene.mode == "scene"
+    assert scene.prompt == "A rooftop party in the rain."
+    assert scene.personas[0].name == "Maya"
+    tea = template_by_name("Tea Expert", templates_file)
+    assert tea is not None and tea.prompt == "You are a tea expert."
+    # Favorite default is persisted in the new schema; legacy files stay put.
+    saved_settings = json.loads((config / "settings.json").read_text(encoding="utf-8"))
+    assert saved_settings["default_template"] == "Default scene"
+    assert "scene_prompt" not in saved_settings
+    assert json.loads((legacy / "settings.json").read_text(encoding="utf-8")) == (
+        legacy_settings
+    )
+    assert (legacy / "prompts" / "Tea Expert.md").read_text(encoding="utf-8") == (
+        "You are a tea expert."
+    )

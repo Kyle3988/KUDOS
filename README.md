@@ -27,9 +27,15 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
   chat-level stores.
 - **Automatic memory** — when the conversation grows long, a background turn
   summarizes older messages into titled durable memory so context stays small.
-- **Presets** — bundled system-prompt templates (Kudos default, Dungeon Master,
-  Spaceship AI, Potato Consultant). Editable per chat; edits never overwrite the
-  bundled files.
+- **Named chat templates** — one template library for New Chat. Each template
+  stores a name, mode (1:1 chat or Scene), system/scene prompt, and (for Scene)
+  the starting persona cast. Manage templates in **Settings > Scene editor**:
+  create, edit, rename, duplicate, or delete user templates. Bundled presets
+  (Kudos default, Dungeon Master, Spaceship AI, Potato Consultant) are
+  read-only and can be duplicated into editable templates. New Chat only picks
+  a template and shows a read-only preview.
+- **Scene mode** — multi-persona roleplay with a Narrator and a cast of
+  characters; each persona records notes and memories in its own stores.
 - **Saved chats** — every conversation is JSON on disk in the per-user data
   directory (`~/.local/share/kudos/chats` by default on Linux), with atomic
   writes, an explicit Save button, and auto-save after each turn.
@@ -56,13 +62,15 @@ python3 main.py
    - Ollama: `http://localhost:11434/v1` (API key can stay empty)
    - Any OpenAI-compatible server with its own base URL and key
 3. Enter a model name (e.g. `qwen3:8b`, `llama3.1:8b`).
-4. Pick a preset or write your own system prompt.
+4. Pick a template (the system prompt, mode, and any Scene cast are shown in a
+   read-only preview). Templates are created and edited in **Settings > Scene
+   editor**; bundled presets are read-only and can be duplicated.
 5. **Test connection** verifies the endpoint, then **Start chat**.
 
-Settings (endpoint / key / model / default prompt / theme / compaction) persist
-in the per-user config directory's `settings.json` (`~/.config/kudos/settings.json`
-on Linux; `0600` file permissions when saved on POSIX) and can be changed
-anytime from the menu's **Settings** screen.
+Settings (endpoint / key / model / default template / theme / compaction)
+persist in the per-user config directory's `settings.json`
+(`~/.config/kudos/settings.json` on Linux; `0600` file permissions when saved
+on POSIX) and can be changed anytime from the menu's **Settings** screen.
 
 ## User data directories
 
@@ -70,7 +78,7 @@ KUDOS never writes user data next to the program, so the installation
 directory can be read-only and KUDOS can be started from any working directory.
 Paths are resolved with the standard library only (`kudos/paths.py`):
 
-| Platform | Config (`settings.json`) | Data (`chats/`, `prompts/`) |
+| Platform | Config (`settings.json`) | Data (`chats/`, `templates.json`, `prompts/`) |
 | --- | --- | --- |
 | Linux | `$XDG_CONFIG_HOME/kudos` or `~/.config/kudos` | `$XDG_DATA_HOME/kudos` or `~/.local/share/kudos` |
 | macOS | `~/Library/Application Support/KUDOS` | `~/Library/Application Support/KUDOS` |
@@ -82,8 +90,12 @@ Set `KUDOS_CONFIG_DIR` and/or `KUDOS_DATA_DIR` to override these locations
 into the new locations when the new locations are empty. Legacy files are
 never deleted or modified, so nothing is lost if you downgrade.
 
-Prompts saved from Setup live in `<data>/prompts/`; bundled presets remain
-read-only package resources in `kudos/presets/`.
+Named templates live in `<data>/templates.json` (atomic writes).
+Out-of-the-box bundled presets remain read-only package resources in
+`kudos/presets/` and appear as bundled 1:1 templates. On first startup after
+upgrading, saved legacy prompts in `<data>/prompts/` and legacy custom/scene
+settings are imported into templates without deleting the old prompt files.
+Legacy prompt files are no longer used by New Chat.
 
 ## Key bindings
 
@@ -104,8 +116,9 @@ kudos/
   core/
     session.py        chat session + message model
     storage.py        JSON chat storage (atomic writes, user data dir)
+    templates.py      named chat templates (bundled + user JSON library)
     presets.py        bundled prompt presets
-    prompts.py        user-saved prompt library (user data dir)
+    prompts.py        legacy user-saved prompt library (migration only)
     engine.py         turn loop, tool dispatch, auto-summarization
   llm/
     client.py         OpenAI-compatible SSE client
@@ -115,7 +128,7 @@ kudos/
   ui/
     app.py            app shell, theme
     theme.py          KUDOS color theme
-    screens/          menu, setup, chat, settings
+    screens/          menu, setup, chat, settings, scene editor
 tests/                unit + headless UI tests (Pilot)
 meta/                 plans + changelog (versioning workflow)
 ```

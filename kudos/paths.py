@@ -86,8 +86,13 @@ def get_prompts_dir() -> Path:
     return get_data_dir() / "prompts"
 
 
+def get_templates_path() -> Path:
+    return get_data_dir() / "templates.json"
+
+
 chats_dir = get_chats_dir
 prompts_dir = get_prompts_dir
+templates_path = get_templates_path
 
 
 def shorten_path(path: Path) -> str:

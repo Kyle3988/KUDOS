@@ -51,7 +51,7 @@ PATCH bump if they ship.
 - Chats and settings are JSON on disk; writes must be atomic (temp file +
   `os.replace`). User data lives in per-user OS directories resolved by
   `kudos/paths.py` (stdlib only — never add `platformdirs` as a dependency);
-  never write settings/chats/prompts next to the program source. Never store
+  never write settings/chats/templates/prompts next to the program source. Never store
   secrets except the optional API key in `settings.json`, saved with `0600`
   permissions on POSIX.
 - The engine (`kudos/core/engine.py`) must stay UI-free: it communicates only
@@ -77,8 +77,9 @@ PATCH bump if they ship.
 
 | Path | Purpose |
 | --- | --- |
-| `kudos/config.py` | settings.json (endpoint, key, model, system prompt) |
+| `kudos/config.py` | settings.json (endpoint, key, model, default template) |
 | `kudos/paths.py` | per-user config/data directories, overrides, legacy migration |
+| `kudos/core/templates.py` | named chat templates (bundled + user JSON library) |
 | `kudos/core/engine.py` | turn loop, tool dispatch, auto-summarization |
 | `kudos/llm/client.py` | OpenAI-compatible SSE client |
 | `kudos/llm/tools.py` | tool schemas + dispatch |

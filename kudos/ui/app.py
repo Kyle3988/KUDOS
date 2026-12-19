@@ -11,8 +11,9 @@ from textual.binding import Binding
 from textual.theme import Theme
 
 from kudos import paths
-from kudos.config import Settings, load_settings, save_settings
+from kudos.config import Settings, load_settings, resolve_settings_path, save_settings
 from kudos.core.storage import ChatStorage
+from kudos.core.templates import migrate_legacy_templates
 from kudos.ui.screens.menu_screen import MenuScreen
 from kudos.ui.theme import KUDOS_THEME
 
@@ -50,9 +51,25 @@ class KudosApp(App):
             # Migration is best-effort and must never prevent startup.
             pass
         if self._settings_path is not None:
+            settings_path = self._settings_path
             self.settings: Settings = load_settings(self._settings_path)
         else:
+            settings_path = resolve_settings_path()
             self.settings = load_settings()
+        try:
+            migrated = migrate_legacy_templates(
+                self.settings, settings_path=settings_path
+            )
+        except OSError:
+            # Best-effort migration: a read-only/broken data dir must not
+            # prevent the app from starting.
+            migrated = self.settings
+        if migrated != self.settings:
+            self.settings = migrated
+            try:
+                self._save_settings(self.settings)
+            except OSError:
+                pass
         if chats_directory is None:
             if Path(CHATS_DIRECTORY) != _DEFAULT_CHATS_DIRECTORY:
                 chats_directory = Path(CHATS_DIRECTORY)

@@ -5,12 +5,11 @@ from kudos.config import (
     DEFAULT_ENDPOINT,
     DEFAULT_MODEL,
     DEFAULT_PROMPT,
-    ScenePersona,
+    DEFAULT_TEMPLATE,
     Settings,
     load_settings,
     save_settings,
 )
-from kudos.core.session import MODE_CHAT, MODE_SCENE
 
 
 def test_defaults():
@@ -18,15 +17,11 @@ def test_defaults():
     assert settings.endpoint == DEFAULT_ENDPOINT
     assert settings.model == DEFAULT_MODEL
     assert settings.api_key == ""
-    assert settings.default_prompt == DEFAULT_PROMPT
-    assert settings.default_prompt == "Kudos default"
-    assert settings.default_prompt_text == ""
+    assert settings.default_template == DEFAULT_TEMPLATE
+    assert settings.default_template == "Kudos default"
     assert settings.theme == "kudos"
     assert settings.message_threshold == 35
     assert settings.compaction_window == 6
-    assert settings.mode == MODE_CHAT
-    assert settings.scene_prompt == ""
-    assert settings.scene_personas == []
 
 
 def test_roundtrip(tmp_path):
@@ -36,35 +31,72 @@ def test_roundtrip(tmp_path):
         theme="dracula",
         model="qwen3:8b",
         api_key="secret",
-        default_prompt=CUSTOM_PROMPT,
-        default_prompt_text="You are a test.",
+        default_template="Rainy Rooftop",
         message_threshold=20,
         compaction_window=4,
-        mode=MODE_SCENE,
-        scene_prompt="A rainy rooftop.",
-        scene_personas=[
-            ScenePersona("Maya", "A sharp-tongued journalist."),
-            ScenePersona("Kevin", ""),
-        ],
     )
     save_settings(settings, path)
     loaded = load_settings(path)
     assert loaded == settings
     assert path.read_text(encoding="utf-8")  # file exists and is readable
     data = json.loads(path.read_text(encoding="utf-8"))
-    assert data["mode"] == MODE_SCENE
-    assert data["scene_personas"][0]["name"] == "Maya"
+    assert data["default_template"] == "Rainy Rooftop"
+    assert "scene_prompt" not in data
+    assert "scene_personas" not in data
 
 
-def test_scene_fields_default_when_absent():
+def test_newer_fields_default_when_absent():
     """Older settings files load with defaults for newer fields."""
     settings = Settings.from_dict(
         {"endpoint": "http://x/v1", "model": "llama3", "default_prompt": "Kudos default"}
     )
     assert settings.theme == "kudos"
-    assert settings.mode == MODE_CHAT
-    assert settings.scene_prompt == ""
-    assert settings.scene_personas == []
+    assert settings.default_template == "Kudos default"
+    assert settings.message_threshold == 35
+    assert settings.compaction_window == 6
+
+
+def test_legacy_default_prompt_name_maps_to_default_template():
+    assert Settings.from_dict({"default_prompt": "Dungeon Master"}).default_template == (
+        "Dungeon Master"
+    )
+    assert Settings.from_dict({"default_prompt": "Potato Consultant"}).default_template == (
+        "Potato Consultant"
+    )
+
+
+def test_legacy_custom_prompt_falls_back_until_migration():
+    for data in (
+        {"default_prompt": CUSTOM_PROMPT, "default_prompt_text": "Old default."},
+        {"system_prompt": "Old default."},
+    ):
+        settings = Settings.from_dict(data)
+        assert settings.default_template == DEFAULT_TEMPLATE
+        assert not hasattr(settings, "default_prompt_text")
+
+
+def test_explicit_default_template_wins_over_legacy_field():
+    settings = Settings.from_dict(
+        {
+            "default_template": "New Scene",
+            "default_prompt": "Dungeon Master",
+            "system_prompt": "Ignored.",
+        }
+    )
+    assert settings.default_template == "New Scene"
+
+
+def test_legacy_scene_fields_are_ignored_by_settings_parser():
+    settings = Settings.from_dict(
+        {
+            "mode": "scene",
+            "scene_prompt": "A rainy rooftop.",
+            "scene_personas": [{"name": "Maya", "description": "A journalist."}],
+        }
+    )
+    assert settings.default_template == DEFAULT_TEMPLATE
+    assert not hasattr(settings, "mode")
+    assert not hasattr(settings, "scene_personas")
 
 
 def test_invalid_or_blank_theme_falls_back_to_kudos():
@@ -84,37 +116,6 @@ def test_compaction_settings_defaults_and_validation():
     assert Settings.from_dict({"compaction_window": "bad"}).compaction_window == 6
     valid = Settings.from_dict({"message_threshold": "12", "compaction_window": "3"})
     assert (valid.message_threshold, valid.compaction_window) == (12, 3)
-
-
-def test_invalid_scene_mode_falls_back_to_chat():
-    settings = Settings.from_dict({"mode": "something-else"})
-    assert settings.mode == MODE_CHAT
-
-
-def test_malformed_scene_personas_are_skipped():
-    settings = Settings.from_dict(
-        {
-            "mode": MODE_SCENE,
-            "scene_personas": [
-                {"name": "Maya", "description": "A journalist."},
-                {"name": "  ", "description": "No name."},
-                {"description": "Also no name."},
-                "not a dict",
-                None,
-                {"name": "Kevin"},
-            ],
-        }
-    )
-    assert settings.mode == MODE_SCENE
-    assert settings.scene_personas == [
-        ScenePersona("Maya", "A journalist."),
-        ScenePersona("Kevin", ""),
-    ]
-
-
-def test_non_list_scene_personas_falls_back_to_empty():
-    settings = Settings.from_dict({"scene_personas": "corrupt"})
-    assert settings.scene_personas == []
 
 
 def test_missing_file_falls_back_to_defaults(tmp_path):
@@ -142,29 +143,8 @@ def test_partial_dict_uses_defaults():
     assert settings.endpoint == DEFAULT_ENDPOINT
 
 
-def test_legacy_system_prompt_migrates_to_custom_text():
-    """v0.1.x persisted free text in system_prompt; migrate it once."""
-    settings = Settings.from_dict(
-        {"system_prompt": "Old default.", "endpoint": "http://x/v1"}
-    )
-    assert settings.default_prompt == CUSTOM_PROMPT
-    assert settings.default_prompt_text == "Old default."
-    assert settings.endpoint == "http://x/v1"
-
-
-def test_empty_legacy_system_prompt_falls_back_to_kudos_default():
-    settings = Settings.from_dict({"system_prompt": "", "model": "llama3"})
-    assert settings.default_prompt == DEFAULT_PROMPT
-    assert settings.default_prompt_text == ""
-    assert settings.model == "llama3"
-
-
-def test_explicit_default_prompt_wins_over_legacy_field():
-    settings = Settings.from_dict(
-        {"default_prompt": "Potato Consultant", "system_prompt": "Ignored."}
-    )
-    assert settings.default_prompt == "Potato Consultant"
-    assert settings.default_prompt_text == ""
+def test_default_template_csv_trailing_whitespace_trimmed():
+    assert Settings.from_dict({"default_template": "  Praise  "}).default_template == "Praise"
 
 
 def test_normalized_endpoint_strips_trailing_slash():

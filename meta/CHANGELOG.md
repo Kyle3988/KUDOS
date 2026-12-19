@@ -3,6 +3,38 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.6.0 — 2026-12-19
+
+Feature release: one library of named chat templates as the single place to
+store and edit prompts, modes, and Scene casts.
+
+- Added `kudos/core/templates.py`: `ChatTemplate` stores name, mode (1:1 or
+  Scene), prompt, and Scene personas. User templates persist atomically to
+  `<data>/templates.json` with defensive parsing; bundled presets from
+  `kudos/presets/` are exposed as read-only 1:1 templates. Names are trimmed
+  and whitespace-collapsed, must be unique case-insensitively, and cannot
+  shadow bundled presets; 1:1 templates require a non-empty prompt, while
+  Scene templates may leave it empty for the default Narrator prompt.
+- Replaced Settings prompt/scene fields with `default_template`; legacy
+  `default_prompt` and free-text/scene keys are mapped/ignored after migration.
+  One-time startup migration imports legacy `prompts/*.md` and legacy
+  custom/scene settings into templates and persists the selected default
+  without ever deleting legacy files.
+- Reworked New Chat (`SetupScreen`) to endpoint/model fields plus a template
+  selector and read-only preview; removed the inline prompt editor, save-as-
+  preset dialog, and scene summary. Starting a chat builds a 1:1 or Scene
+  session from the selected template and stamps `preset_name`.
+- Reworked **Settings > Scene editor** into the template library: list bundled
+  and user templates and create, edit, rename, duplicate, or delete user
+  templates, with bundled presets read-only and Duplicate creating an editable
+  copy. Persona add/remove works in Scene mode; renames/deletes update
+  `default_template` safely and fall back to `Kudos default`.
+- Settings now selects the default template (no inline prompt textarea) and
+  refreshes choices after visiting the editor.
+- Added template storage/validation/migration/path tests and updated UI tests
+  for the template flow. Full suite green (201 passed).
+- Plan: [meta/plans/2026-12-19_v1.6.0-named-chat-templates.md](plans/2026-12-19_v1.6.0-named-chat-templates.md)
+
 ## v1.5.0 — 2026-12-19
 
 Feature release: Scene-mode personas record and manage their own notes and

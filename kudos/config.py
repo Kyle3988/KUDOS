@@ -1,21 +1,20 @@
 """Persisted application settings (settings.json in the user config directory).
 
 Settings cover the OpenAI-compatible endpoint, optional API key, model,
-default system prompt, theme, context-compaction counts, and the Scene-mode
-template (mode, prompt, cast). Uses the per-user config directory from
-:mod:`kudos.paths`; an explicit path can always be injected for tests.
+default chat template selection, theme, and context-compaction counts. Uses
+the per-user config directory from :mod:`kudos.paths`; an explicit path can
+always be injected for tests.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from kudos import paths
-from kudos.core.session import MODE_CHAT, MODE_SCENE
 
 PROJECT_ROOT = paths.PROJECT_ROOT
 _DEFAULT_SETTINGS_PATH = paths.get_settings_path()
@@ -27,8 +26,11 @@ DEFAULT_MODEL = "qwen3:8b"
 DEFAULT_PROMPT = "Kudos default"
 """Bundled preset used for new chats when no explicit default was chosen."""
 
+DEFAULT_TEMPLATE = DEFAULT_PROMPT
+"""Default template name for new chats."""
+
 CUSTOM_PROMPT = "custom"
-"""Sentinel default_prompt value: use the free-text default_prompt_text."""
+"""Legacy v0.1.x/v0.2.0 sentinel for the old free-text default prompt."""
 
 DEFAULT_MESSAGE_THRESHOLD = 35
 """Compact context when active message count exceeds this (0 disables)."""
@@ -61,7 +63,7 @@ def parse_compaction_window(value: object, default: int = DEFAULT_COMPACTION_WIN
 
 @dataclass
 class ScenePersona:
-    """A persona configured up front in the Settings scene editor."""
+    """A persona configured in a Scene-mode chat template."""
 
     name: str = ""
     description: str = ""
@@ -93,27 +95,14 @@ class Settings:
     api_key: str = ""
     """Optional bearer token; most local servers ignore it."""
 
-    default_prompt: str = DEFAULT_PROMPT
-    """Name of the bundled preset or saved prompt used for new chats, or
-    CUSTOM_PROMPT to use the free-text default_prompt_text instead."""
-
-    default_prompt_text: str = ""
-    """Free-text system prompt used when default_prompt is CUSTOM_PROMPT."""
+    default_template: str = DEFAULT_TEMPLATE
+    """Name of the template selected for new chats in SetupScreen."""
 
     message_threshold: int = DEFAULT_MESSAGE_THRESHOLD
     """Active-message count above which older context is compacted (0 = off)."""
 
     compaction_window: int = DEFAULT_COMPACTION_WINDOW
     """How many oldest messages one compaction pass summarizes."""
-
-    mode: str = MODE_CHAT
-    """Default conversation mode for new chats: MODE_CHAT or MODE_SCENE."""
-
-    scene_prompt: str = ""
-    """System prompt from the Settings scene editor; used for new chats."""
-
-    scene_personas: list[ScenePersona] = field(default_factory=list)
-    """Persona cast configured in the Settings scene editor (Scene mode)."""
 
     def normalized_endpoint(self) -> str:
         return self.endpoint.strip().rstrip("/")
@@ -123,39 +112,28 @@ class Settings:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Settings:
-        default_prompt = str(data.get("default_prompt") or DEFAULT_PROMPT)
-        prompt_text = str(data.get("default_prompt_text") or "")
-        # v0.1.x persisted the default prompt as free text in `system_prompt`;
-        # migrate a non-empty legacy value to the custom-text form.
-        if "default_prompt" not in data and str(data.get("system_prompt") or ""):
-            default_prompt = CUSTOM_PROMPT
-            prompt_text = str(data["system_prompt"])
-        mode = str(data.get("mode") or MODE_CHAT)
-        if mode not in (MODE_CHAT, MODE_SCENE):
-            mode = MODE_CHAT
-        personas: list[ScenePersona] = []
-        raw_personas = data.get("scene_personas")
-        if isinstance(raw_personas, list):
-            for item in raw_personas:
-                persona = ScenePersona.from_dict(item)
-                if persona is not None:
-                    personas.append(persona)
+        default_template = str(data.get("default_template") or "").strip()
+        if not default_template:
+            # v0.2.0-v1.5.0 stored the selected prompt name in default_prompt;
+            # v0.1.x stored free text in system_prompt. Migration converts the
+            # free-text/custom cases into a template and updates this name.
+            legacy = str(data.get("default_prompt") or "").strip()
+            if legacy and legacy not in (CUSTOM_PROMPT, "Custom"):
+                default_template = legacy
+        if not default_template:
+            default_template = DEFAULT_TEMPLATE
         return cls(
             endpoint=str(data.get("endpoint") or DEFAULT_ENDPOINT),
             theme=str(data.get("theme") or "kudos").strip() or "kudos",
             model=str(data.get("model") or DEFAULT_MODEL),
             api_key=str(data.get("api_key") or ""),
-            default_prompt=default_prompt,
-            default_prompt_text=prompt_text,
+            default_template=default_template,
             message_threshold=parse_message_threshold(
                 data.get("message_threshold", DEFAULT_MESSAGE_THRESHOLD)
             ),
             compaction_window=parse_compaction_window(
                 data.get("compaction_window", DEFAULT_COMPACTION_WINDOW)
             ),
-            mode=mode,
-            scene_prompt=str(data.get("scene_prompt") or ""),
-            scene_personas=personas,
         )
 
 
@@ -166,6 +144,11 @@ def _default_settings_path() -> Path:
     if Path(SETTINGS_PATH) != _DEFAULT_SETTINGS_PATH:
         return Path(SETTINGS_PATH)
     return paths.get_settings_path()
+
+
+def resolve_settings_path() -> Path:
+    """Return the settings path used by load_settings/save_settings."""
+    return _default_settings_path()
 
 
 def load_settings(path: Path | None = None) -> Settings:

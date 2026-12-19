@@ -1,4 +1,4 @@
-"""Settings screen: endpoint, API key, model, and default prompt selection."""
+"""Settings screen: endpoint, API key, model, compaction, and default template."""
 
 from __future__ import annotations
 
@@ -6,19 +6,18 @@ from dataclasses import replace
 
 from textual import work
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static, TextArea
+from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
 from kudos.config import (
-    CUSTOM_PROMPT,
     DEFAULT_COMPACTION_WINDOW,
     DEFAULT_MESSAGE_THRESHOLD,
     DEFAULT_PROMPT,
     parse_compaction_window,
     parse_message_threshold,
 )
-from kudos.core.presets import list_presets
-from kudos.core.prompts import list_prompts
+from kudos.core.templates import ChatTemplate, list_templates
 from kudos.llm.client import LLMError, OpenAICompatibleClient
 from kudos.ui.screens.scene_editor_screen import SceneEditorScreen
 
@@ -48,7 +47,7 @@ class SettingsScreen(Screen):
     #settings-form Input {
         width: 100%;
     }
-    #default-prompt-select, #model-select {
+    #default-template-select, #model-select {
         width: 100%;
     }
     #model-row {
@@ -69,11 +68,6 @@ class SettingsScreen(Screen):
         color: $text-muted;
         padding: 0 1;
     }
-    #settings-prompt {
-        width: 100%;
-        height: 10;
-        border: round $border;
-    }
     #settings-buttons {
         width: 100%;
         height: 3;
@@ -88,8 +82,7 @@ class SettingsScreen(Screen):
 
     def __init__(self) -> None:
         super().__init__()
-        self.bundled = list_presets()
-        self.saved = list_prompts()
+        self._templates: list[ChatTemplate] = list_templates()
         self._models: list[str] = []
         self._initial_endpoint = ""
         self._initial_api_key = ""
@@ -124,11 +117,12 @@ class SettingsScreen(Screen):
                     yield Button("Refresh models", id="refresh-models-btn")
                 yield Static("", id="model-status")
                 yield Input(placeholder="qwen3:8b", id="model")
-                yield Label("Default system prompt for new chats")
+                yield Label("Default template for new chats")
                 yield Select(
-                    self._prompt_options(), id="default-prompt-select", prompt="Choose a prompt"
+                    self._template_options(),
+                    id="default-template-select",
+                    prompt="Choose a template",
                 )
-                yield TextArea(id="settings-prompt")
                 yield Label("Message threshold for context compaction (0 = disabled)")
                 yield Input(
                     value=str(self.app.settings.message_threshold),
@@ -147,40 +141,50 @@ class SettingsScreen(Screen):
                 yield Button("Back", id="back-btn")
         yield Footer()
 
-    def _prompt_options(self) -> list[tuple[str, str]]:
-        """Bundled presets, then saved prompts, then a Custom free-text option."""
-        bundled_names = {preset.name for preset in self.bundled}
-        options = [(preset.name, preset.name) for preset in self.bundled]
-        options += [
-            (prompt.name, prompt.name)
-            for prompt in self.saved
-            if prompt.name not in bundled_names
-        ]
-        options.append(("Custom (free text)", CUSTOM_PROMPT))
-        return options
+    def _template_options(self) -> list[tuple[str, str]]:
+        return [(template.name, template.name) for template in self._templates]
+
+    def _resolve_default_template(self) -> str | None:
+        legal = {template.name for template in self._templates}
+        wanted = self.app.settings.default_template
+        if wanted in legal:
+            return wanted
+        if DEFAULT_PROMPT in legal:
+            return DEFAULT_PROMPT
+        return self._templates[0].name if self._templates else None
+
+    def _refresh_template_options(self) -> None:
+        select = self.query_one("#default-template-select", Select)
+        current = select.value if isinstance(select.value, str) else None
+        self._templates = list_templates()
+        legal = {template.name for template in self._templates}
+        select.set_options(self._template_options())
+        target = current if current in legal else self._resolve_default_template()
+        if target in legal:
+            select.value = target
 
     def on_mount(self) -> None:
-        settings = self.app.settings
-        select = self.query_one("#default-prompt-select", Select)
-        value = settings.default_prompt
-        legal = {option_value for _, option_value in self._prompt_options()}
-        if value not in legal:
-            # The saved choice no longer exists (e.g. the prompt was deleted).
-            value = DEFAULT_PROMPT if DEFAULT_PROMPT in legal else CUSTOM_PROMPT
-        select.value = value
-        self.query_one("#settings-prompt", TextArea).load_text(settings.default_prompt_text)
-        self.query_one("#message-threshold", Input).value = str(settings.message_threshold)
-        self.query_one("#compaction-window", Input).value = str(settings.compaction_window)
-        self._sync_prompt_visibility(value)
+        select = self.query_one("#default-template-select", Select)
+        target = self._resolve_default_template()
+        if target is not None:
+            select.value = target
+        self.query_one("#message-threshold", Input).value = str(
+            self.app.settings.message_threshold
+        )
+        self.query_one("#compaction-window", Input).value = str(
+            self.app.settings.compaction_window
+        )
         self.query_one("#endpoint", Input).focus()
         self._initial_endpoint = self.query_one("#endpoint", Input).value.strip()
         self._initial_api_key = self.query_one("#api-key", Input).value.strip()
         self._ignore_unchanged_inputs = True
         self.refresh_models()
 
-    def _sync_prompt_visibility(self, value: str) -> None:
-        """The free-text area is only relevant for the Custom option."""
-        self.query_one("#settings-prompt", TextArea).display = value == CUSTOM_PROMPT
+    def on_screen_resume(self) -> None:
+        try:
+            self._refresh_template_options()
+        except NoMatches:
+            pass
 
     def _show_custom_model(self, visible: bool) -> None:
         self.query_one("#model", Input).display = visible
@@ -275,9 +279,7 @@ class SettingsScreen(Screen):
         self.refresh_models()
 
     def on_select_changed(self, event: Select.Changed) -> None:
-        if event.select.id == "default-prompt-select" and event.value is not Select.NULL:
-            self._sync_prompt_visibility(str(event.value))
-        elif event.select.id == "model-select" and event.value is not Select.NULL:
+        if event.select.id == "model-select" and event.value is not Select.NULL:
             value = str(event.value)
             if value == CUSTOM_MODEL:
                 self._show_custom_model(True)
@@ -287,9 +289,9 @@ class SettingsScreen(Screen):
 
     async def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "save-btn":
-            prompt_value = self.query_one("#default-prompt-select", Select).value
-            if not isinstance(prompt_value, str):
-                self.app.notify("Choose a default prompt.", severity="error")
+            template_value = self.query_one("#default-template-select", Select).value
+            if not isinstance(template_value, str):
+                self.app.notify("Choose a default template.", severity="error")
                 return
             raw_threshold = self.query_one("#message-threshold", Input).value.strip()
             raw_window = self.query_one("#compaction-window", Input).value.strip()
@@ -311,12 +313,7 @@ class SettingsScreen(Screen):
                 api_key=self.query_one("#api-key", Input).value,
                 message_threshold=threshold,
                 compaction_window=window,
-                default_prompt=prompt_value,
-                default_prompt_text=(
-                    self.query_one("#settings-prompt", TextArea).text.strip()
-                    if prompt_value == CUSTOM_PROMPT
-                    else ""
-                ),
+                default_template=template_value,
             )
             if not settings.endpoint or not settings.model:
                 self.app.notify("Endpoint and model are required.", severity="error")
