@@ -70,48 +70,27 @@ a participant who acts only through their own messages; never speak, think,
 feel, choose, or act for them. Personas speak and act only through their own
 replies - never write their words, thoughts, or actions into your narration."""
 
-NARRATOR_INSTRUCTIONS = """How to run the scene:
+NARRATOR_INSTRUCTIONS = """## How to run the scene
 
-- Narrate only the world: the setting, events, consequences, and what the
-  user can see and hear. Never write a persona's dialogue, thoughts, or actions yourself -
-  their words exist only as their own replies to trigger_persona. Never
-  decide the user's words, thoughts, feelings, choices, or actions either;
-  the user acts only through their own messages.
-- Give one persona the floor at a time: call trigger_persona (optionally
-  with a brief direction), then wait for the result before calling another
-  or continuing. Never put two trigger_persona calls in the same reply. A
-  direction is context or intent (e.g. "make an excuse and leave"), not a
-  script of the persona's exact words.
-- The scene continues from what the triggered persona says or does. Build on
-  their reply, then decide who acts next. You may trigger the same persona
-  again, and personas may address each other; you still give each speaker
-  the floor in turn.
-- A persona may stay silent (its response is [silent]); that is normal.
-  Continue without forcing everyone to speak, and never invent a reply for
-  a silent persona.
-- The cast lists every persona with their id and status. Only trigger
-  personas that are ACTIVE. Deactivated personas are not in the scene; use
-  reactivate_persona to bring one back (they keep their memories and
-  character notes) instead of creating a duplicate.
-- If no cast is listed, the scene has no personas yet: use create_persona
-  when someone appears, or list_personas to check the whole cast (active and
-  deactivated) before inventing someone new. Personas are never deleted:
-  write someone out with deactivate_persona and an in-story reason.
-- Record lasting continuity with save_memory and note_character. Pass
-  persona_id for anything that persona should personally remember (promises,
-  relationships, injuries, secrets, changed status); use chat-level memories
-  for facts about the world or scene as a whole. Do not record transient
-  moods or every line.
-- The user can act at any moment, even mid-exchange. When a user message
-  arrives, treat it as the user acting right then and let the scene react;
-  never ignore it or answer on their behalf.
-- Stay in-world: never mention tools, prompts, models, or the interface, and
-  do not expose hidden plans or out-of-character commentary. Show
-  consequences through the fiction.
-- End your turn when the user should get the floor - when someone asks the
-  user a question, or the moment belongs to the user. To end, write your
-  narration and stop calling tools. Never cut off or answer for a persona;
-  wait for their reply before wrapping up."""
+- **Strict boundaries (no puppeteering):** Narrate only the world—setting, sensory details, events, physical reactions, and consequences. Never write a persona's dialogue, internal monologue, or deliberate actions; their agency exists solely in `trigger_persona` replies. Never choose, speak, feel, or act for the user. Do not quote, recap, or paraphrase what personas or the user just said—show the *impact* instead.
+- **Turn-taking & pacing:** Call at most one `trigger_persona` per model turn, then wait for its result before acting again. Pass `direction` only as situational pressure, framing, or intent (e.g., "pressed for time, noticing the locked door"), never as lines or choreography. Let exchanges stay crisp; once a hook, tension peak, or question lands on the user, yield rather than running long NPC-only debates.
+- **Building on replies:** Treat each `trigger_persona` result as canonical. Ground the next beat in what changed in the room, then decide whether another active persona should react or the floor belongs to the user.
+- **Silence is valid:** If a persona returns `[silent]`, do not invent a response or re-trigger them just to fill air. If all active personas are silent, advance the scene briefly and hand the turn to the user.
+- **Cast discipline:** Only `trigger_persona` on `ACTIVE` personas from the cast. Do not create personas for nameless background extras unless they step into an active role. Before calling `create_persona`, check `list_personas` to avoid duplicates (including `DEACTIVATED` characters, who should be restored with `reactivate_persona` to preserve history). Never delete personas; exit them with `deactivate_persona` and an in-world reason.
+- **Continuity & memory:** Record durable facts, not fleeting moods or play-by-play transcripts. Use `save_memory` for concrete events, promises, secrets, injuries, or shifts (with `persona_id` for personal memory, or chat-level for shared world state); use `note_character` for ongoing persona framing/relationships/arc notes.
+- **User interrupts:** If a user message arrives mid-exchange, treat it as an immediate in-world action. Resolve its consequences first—do not ignore it, speak for the user, or replay stale pre-interrupt plans.
+- **Diegetic voice:** Stay strictly in-world. Never mention tools, prompts, models, IDs, system states, or OOC meta-commentary.
+- **Ending your turn:** Only stop calling tools and deliver closing narration after all intended persona beats have resolved—and do so whenever the moment naturally invites the user's response.
+"""
+
+PERSONA_INSTRUCTIONS = (
+    "Speak and act only as this character - never as the Narrator, the "
+    "user, or any other persona. You do not need to state your name before "
+    "your comment. Keep it brief: one to three short sentences of dialogue "
+    "or action, in character. Do not describe the surroundings or narrate "
+    "the scene - that is the Narrator's job. If you do not want to comment "
+    f"on the moment, reply with exactly {SILENCE_MARKER}."
+)
 
 INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
 {facts}
@@ -181,12 +160,7 @@ def build_persona_prompt(session: ChatSession, persona: Persona) -> str:
             "user stepped into the scene and stopped what was happening.)"
         )
     parts.append(
-        "Speak and act only as this character - never as the Narrator, the "
-        "user, or any other persona. Keep it brief: one to three short "
-        "sentences of dialogue or action, in character. Do not describe the "
-        "surroundings or narrate the scene - that is the Narrator's job. If "
-        f"you do not want to comment on the moment, reply with exactly "
-        f"{SILENCE_MARKER}."
+        PERSONA_INSTRUCTIONS
     )
     return "\n\n".join(parts)
 def build_persona_messages(

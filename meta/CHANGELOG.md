@@ -3,6 +3,28 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.0.2 — 2026-12-19
+
+Patch release: scene prompt formatting and structural prompt tests.
+
+- Fixed `PERSONA_INSTRUCTIONS` injecting accidental line breaks and
+  eight-space indentation into every persona system prompt (it was an indented
+  multiline f-string). Rebuilt with clean implicit string concatenation;
+  wording unchanged.
+- Replaced exact-prose prompt assertions in `tests/test_scene.py` with
+  structural composition checks: default/custom prompt fallback, shared
+  Narrator instructions always appended (custom scene prompt and empty cast
+  included), roster/status/deactivation reason/description injection,
+  interruption facts, and persona identity/notes/memories/instructions plus
+  the existing persona-context checks. Prompt prose is no longer pinned
+  phrase-by-phrase.
+- Added a regression guard that composed narrator and persona prompts contain
+  no injected indentation.
+- Includes the scene prompt wording refresh already present in the working
+  tree; no engine, storage, or UI behaviour changed.
+- Tests: full suite green (126 passed).
+- Plan: [meta/plans/2026-12-19_v1.0.2-scene-prompt-test-cleanup.md](plans/2026-12-19_v1.0.2-scene-prompt-test-cleanup.md)
+
 ## v1.0.1 — 2026-12-19
 
 Bug fix release: scene voice discipline.
