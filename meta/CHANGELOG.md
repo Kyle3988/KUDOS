@@ -3,6 +3,25 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.1.1 — 2026-12-19
+
+Patch release: Settings model picker populated from the endpoint.
+
+- Settings now shows a **Model** dropdown fed asynchronously by
+  `OpenAICompatibleClient.list_models()` using the current endpoint and API-key
+  fields, with a **Refresh models** button and automatic refresh when those
+  fields change. Inline status reports loading, count, empty, and error states
+  (plus a warning notification on failures); UI remains responsive.
+- The saved model is preserved even when the server does not list it, and
+  `Custom…` reveals an editable model field for manual ids (also used when
+  `/models` fails or returns nothing). Selecting a listed model fills the
+  editable field; saving still validates endpoint/model and persists via
+  `settings.json`.
+- Tests: mocked `/models` coverage for populated list/save, unlisted saved model
+  and custom entry, failure/empty fallbacks, and refresh with updated endpoint
+  and key. Full suite green (138 passed).
+- Plan: [meta/plans/2026-12-17_v1.1.1-settings-model-dropdown.md](plans/2026-12-17_v1.1.1-settings-model-dropdown.md)
+
 ## v1.1.0 — 2026-12-19
 
 Feature release: per-speaker titled chat boxes in the transcript.

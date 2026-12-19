@@ -593,6 +593,169 @@ async def test_settings_prompt_dropdown_options_and_visibility(app, tmp_path, mo
         assert not prompt_area.display
 
 
+def _patch_model_client(monkeypatch, responses):
+    """Patch SettingsScreen's client with a scripted /models fake."""
+    import kudos.ui.screens.settings_screen as settings_module
+    from kudos.llm.client import LLMError
+
+    calls: list[dict] = []
+
+    class FakeModelsClient:
+        def __init__(self, endpoint, model, api_key="", **kwargs):
+            calls.append({"endpoint": endpoint, "model": model, "api_key": api_key})
+
+        async def list_models(self):
+            response = responses.pop(0) if len(responses) > 1 else responses[0]
+            if isinstance(response, Exception):
+                raise response
+            if isinstance(response, list) and response and isinstance(response[0], Exception):
+                raise response[0]
+            return list(response)
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(settings_module, "OpenAICompatibleClient", FakeModelsClient)
+    return calls
+
+
+async def test_settings_model_dropdown_populated_and_saved(app, monkeypatch):
+    """On mount Settings lists endpoint models and saves the chosen one."""
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import CUSTOM_MODEL, SettingsScreen
+    from textual.widgets import Input, Select
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    calls = _patch_model_client(monkeypatch, [["m1", "m2", "m3"]])
+    app.settings = Settings(endpoint="http://fake/v1", model="m2", api_key="k")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        select = app.screen.query_one("#model-select", Select)
+        assert await wait_until(
+            lambda: any(value == "m3" for _, value in select._options), pilot
+        )
+        values = [value for _, value in select._options if value is not Select.NULL]
+        assert values == ["m1", "m2", "m3", CUSTOM_MODEL]
+        assert select.value == "m2"
+        assert not app.screen.query_one("#model", Input).display
+        assert calls[0] == {"endpoint": "http://fake/v1", "model": "m2", "api_key": "k"}
+
+        select.value = "m3"
+        await pilot.pause()
+        assert app.screen.query_one("#model", Input).value == "m3"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert len(saved) == 1 and saved[0].model == "m3"
+
+
+async def test_settings_model_dropdown_keeps_unlisted_current_via_custom(
+    app, monkeypatch
+):
+    import kudos.config as config_module
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import CUSTOM_MODEL, SettingsScreen
+    from textual.widgets import Input, Select
+
+    _patch_model_client(monkeypatch, [["listed-a", "listed-b"]])
+    app.settings = Settings(endpoint="http://fake/v1", model="saved-model")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        select = app.screen.query_one("#model-select", Select)
+        assert await wait_until(
+            lambda: any(value == "listed-b" for _, value in select._options), pilot
+        )
+        assert select.value == CUSTOM_MODEL
+        model_input = app.screen.query_one("#model", Input)
+        assert model_input.display
+        assert model_input.value == "saved-model"
+
+        # Choosing Custom again allows typing a manual id and saving it.
+        model_input.value = "manual-model"
+        saved: list = []
+        import kudos.ui.app as app_module
+
+        monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert saved and saved[0].model == "manual-model"
+
+
+async def test_settings_model_dropdown_failure_fallback(app, monkeypatch):
+    from kudos.config import Settings
+    from kudos.llm.client import LLMError
+    from kudos.ui.screens.settings_screen import CUSTOM_MODEL, SettingsScreen
+    from textual.widgets import Input, Select, Static
+
+    _patch_model_client(monkeypatch, [[LLMError("boom")]])
+    app.settings = Settings(endpoint="http://fake/v1", model="keep-me")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        status = app.screen.query_one("#model-status", Static)
+        assert await wait_until(lambda: "Could not load models" in str(status.render()), pilot)
+        assert app.screen.query_one("#model-select", Select).value == CUSTOM_MODEL
+        assert app.screen.query_one("#model", Input).display
+        assert app.screen.query_one("#model", Input).value == "keep-me"
+
+
+async def test_settings_model_dropdown_empty_fallback(app, monkeypatch):
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import CUSTOM_MODEL, SettingsScreen
+    from textual.widgets import Input, Select, Static
+
+    _patch_model_client(monkeypatch, [[]])
+    app.settings = Settings(endpoint="http://fake/v1", model="keep-me")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        status = app.screen.query_one("#model-status", Static)
+        assert await wait_until(lambda: "no models" in str(status.render()).lower(), pilot)
+        assert app.screen.query_one("#model-select", Select).value == CUSTOM_MODEL
+        assert app.screen.query_one("#model", Input).display
+        assert app.screen.query_one("#model", Input).value == "keep-me"
+
+
+async def test_settings_model_refresh_uses_current_endpoint_and_key(app, monkeypatch):
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import SettingsScreen
+    from textual.widgets import Input, Select
+
+    responses = [["old-model"], ["new-model"]]
+    calls: list[dict] = []
+    import kudos.ui.screens.settings_screen as settings_module
+
+    class FakeClient:
+        def __init__(self, endpoint, model, api_key="", **kwargs):
+            calls.append({"endpoint": endpoint, "api_key": api_key})
+
+        async def list_models(self):
+            return list(responses[min(len(calls) - 1, len(responses) - 1)])
+
+        async def aclose(self):
+            pass
+
+    monkeypatch.setattr(settings_module, "OpenAICompatibleClient", FakeClient)
+    app.settings = Settings(endpoint="http://one/v1", model="old-model", api_key="k1")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        select = app.screen.query_one("#model-select", Select)
+        assert await wait_until(
+            lambda: any(value == "old-model" for _, value in select._options), pilot
+        )
+        app.screen.query_one("#endpoint", Input).value = "http://two/v1"
+        app.screen.query_one("#api-key", Input).value = "k2"
+        await pilot.click("#refresh-models-btn")
+        assert await wait_until(
+            lambda: any(value == "new-model" for _, value in select._options), pilot
+        )
+        assert calls[-1] == {"endpoint": "http://two/v1", "api_key": "k2"}
+
+
 async def test_settings_save_persists_default_prompt(app, tmp_path, monkeypatch):
     """Saving the Settings screen persists default_prompt (not free text)."""
     import kudos.ui.app as app_module
