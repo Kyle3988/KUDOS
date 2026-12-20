@@ -195,6 +195,7 @@ async def test_setup_user_templates_appear_after_bundled(app):
         assert values == [
             "Dungeon Master",
             "Kudos default",
+            "Midnight Diner",
             "Potato Consultant",
             "Spaceship AI",
             "Tea Expert",
@@ -574,6 +575,7 @@ async def test_settings_default_template_dropdown(app):
         assert values == [
             "Dungeon Master",
             "Kudos default",
+            "Midnight Diner",
             "Potato Consultant",
             "Spaceship AI",
             "Tea Expert",

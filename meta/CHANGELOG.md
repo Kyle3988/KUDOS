@@ -3,6 +3,26 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.8.0 — 2026-12-20
+
+Feature release: bundled Scene presets and the Midnight Diner preset.
+
+- Bundled Markdown presets in `kudos/presets/` can declare an optional
+  front-matter block (`mode: scene` and `persona: Name | Description` lines).
+  `presets.py` parses it defensively into `Preset.mode` and `Preset.personas`;
+  files without front matter remain 1:1 chat presets, and malformed, unclosed,
+  non-Scene, or duplicate metadata falls back safely.
+- `builtin_templates()` now preserves bundled mode and starting cast, so
+  bundled Scene presets appear read-only in New Chat's template preview and in
+  Settings > Scene editor, where Duplicate copies their mode and cast.
+- Added the bundled **Midnight Diner** Scene preset: a rain-soaked late-night
+  diner with a Narrator direction and a three-persona starting cast (June
+  Calloway, Marcus Bell, Wren), using Scene mode's Narrator, cast, structured
+  notes/memories, cast management, butt-ins, and graceful stop features.
+- Updated tests for bundled Scene preset parsing, preview and start flow, and
+  read-only editor duplication; full suite green (212 passed).
+- Plan: [meta/plans/2026-12-20_v1.8.0-scene-preset.md](plans/2026-12-20_v1.8.0-scene-preset.md)
+
 ## v1.7.0 — 2026-12-20
 
 Feature release: chat transcript extra-info toggle and live activity indicator.

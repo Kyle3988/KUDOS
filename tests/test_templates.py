@@ -24,22 +24,38 @@ from kudos.core.templates import (
 )
 
 
-def test_bundled_templates_are_read_only_chat_templates():
+def test_bundled_templates_are_read_only_templates():
     bundled = builtin_templates()
     assert [template.name for template in bundled] == [
         "Dungeon Master",
         "Kudos default",
+        "Midnight Diner",
         "Potato Consultant",
         "Spaceship AI",
     ]
     assert all(template.builtin for template in bundled)
-    assert all(template.mode == MODE_CHAT for template in bundled)
+    assert {template.name: template.mode for template in bundled} == {
+        "Dungeon Master": MODE_CHAT,
+        "Kudos default": MODE_CHAT,
+        "Midnight Diner": MODE_SCENE,
+        "Potato Consultant": MODE_CHAT,
+        "Spaceship AI": MODE_CHAT,
+    }
     assert all(template.prompt for template in bundled)
     kudos = template_by_name("Kudos default")
     assert kudos is not None and kudos.builtin
     assert "Your name is Kudos" in kudos.prompt
+    diner = template_by_name("Midnight Diner")
+    assert diner is not None and diner.builtin
+    assert [persona.name for persona in diner.personas] == [
+        "June Calloway",
+        "Marcus Bell",
+        "Wren",
+    ]
+    assert all(persona.description for persona in diner.personas)
     assert is_bundled_name("Kudos default")
     assert is_bundled_name("  kudos   DEFAULT  ")
+    assert is_bundled_name("Midnight Diner")
     assert not is_bundled_name("My Scene")
 
 
@@ -67,13 +83,14 @@ def test_save_list_and_roundtrip_scene_template(tmp_path):
     assert saved.builtin is False
     assert list_user_templates(path) == [saved]
     all_names = [template.name for template in list_templates(path)]
-    assert all_names[:4] == [
+    assert all_names[:5] == [
         "Dungeon Master",
         "Kudos default",
+        "Midnight Diner",
         "Potato Consultant",
         "Spaceship AI",
     ]
-    assert all_names[4:] == ["Rainy Rooftop"]
+    assert all_names[5:] == ["Rainy Rooftop"]
     loaded = template_by_name("Rainy Rooftop", path)
     assert loaded == saved
     assert not loaded.builtin
@@ -190,6 +207,7 @@ def test_malformed_template_file_is_skipped_defensively(tmp_path):
     assert [t.name for t in list_templates(path)] == [
         "Dungeon Master",
         "Kudos default",
+        "Midnight Diner",
         "Potato Consultant",
         "Spaceship AI",
     ]

@@ -512,6 +512,66 @@ async def test_setup_starts_scene_chat_from_selected_template(app):
         assert screen.session.persona_by_id("kevin") is None
 
 
+async def test_setup_bundled_midnight_diner_starts_scene_with_cast(app):
+    """The bundled Scene preset exposes its mode and starting cast."""
+    app.settings = Settings(default_template="Midnight Diner")
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        select = app.screen.query_one("#template-select", Select)
+        assert select.value == "Midnight Diner"
+        preview = str(app.screen.query_one("#template-preview", Static).render())
+        assert "Mode: Scene" in preview
+        assert "June Calloway" in preview and "Wren" in preview
+        assert "---" not in preview
+        assert not app.screen.query("#prompt-area") and not app.screen.query("TextArea")
+
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        screen = app.screen
+        assert isinstance(screen.engine, SceneEngine)
+        assert screen.session.is_scene()
+        assert screen.session.preset_name == "Midnight Diner"
+        assert "Midnight Diner" in screen.session.scene_prompt
+        assert "mode: scene" not in screen.session.scene_prompt.lower()
+        assert [persona.name for persona in screen.session.personas] == [
+            "June Calloway",
+            "Marcus Bell",
+            "Wren",
+        ]
+        assert all(persona.active for persona in screen.session.personas)
+
+
+async def test_scene_editor_shows_bundled_scene_preset_read_only(app):
+    """A bundled Scene preset loads its cast read-only and duplicates cleanly."""
+    app.settings = Settings(default_template="Midnight Diner")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        await pilot.click("#scene-editor-btn")
+        assert await wait_until(lambda: isinstance(app.screen, SceneEditorScreen), pilot)
+        editor = app.screen
+        assert editor.query_one("#template-select", Select).value == "Midnight Diner"
+        assert editor.query_one("#scene-mode-select", Select).value == MODE_SCENE
+        assert editor.query_one("#template-name", Input).disabled
+        assert editor.query_one("#scene-editor-prompt", TextArea).read_only
+        cast = str(editor.query_one("#persona-list", Static).render())
+        assert "June Calloway" in cast and "Wren" in cast
+
+        await pilot.click("#template-duplicate-btn")
+        await pilot.pause()
+        assert editor.query_one("#template-name", Input).value == (
+            "Midnight Diner copy"
+        )
+        assert not editor.query_one("#template-name", Input).disabled
+        assert editor.query_one("#scene-mode-select", Select).value == MODE_SCENE
+        cast = str(editor.query_one("#persona-list", Static).render())
+        assert "June Calloway" in cast and "Wren" in cast
+        assert template_by_name("Midnight Diner copy") is None
+
+
 async def test_setup_scene_template_empty_prompt_uses_default_narrator(app):
     save_template(
         ChatTemplate(name="Empty Stage", mode=MODE_SCENE, prompt="", personas=[])

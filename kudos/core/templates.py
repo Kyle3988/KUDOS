@@ -95,9 +95,9 @@ def builtin_templates() -> list[ChatTemplate]:
     return [
         ChatTemplate(
             name=preset.name,
-            mode=MODE_CHAT,
+            mode=preset.mode,
             prompt=preset.content.strip(),
-            personas=[],
+            personas=list(preset.personas),
             builtin=True,
         )
         for preset in list_presets()

@@ -37,9 +37,11 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
   stores a name, mode (1:1 chat or Scene), system/scene prompt, and (for Scene)
   the starting persona cast. Manage templates in **Settings > Scene editor**:
   create, edit, rename, duplicate, or delete user templates. Bundled presets
-  (Kudos default, Dungeon Master, Spaceship AI, Potato Consultant) are
-  read-only and can be duplicated into editable templates. New Chat only picks
-  a template and shows a read-only preview.
+  (Kudos default, Dungeon Master, Midnight Diner, Spaceship AI, Potato
+  Consultant) are read-only and can be duplicated into editable templates.
+  A bundled preset may be 1:1 or Scene, with its mode and starting cast
+  declared in optional Markdown front matter. New Chat only picks a template
+  and shows a read-only preview.
 - **Scene mode** — multi-persona roleplay with a Narrator and a cast of
   characters; each persona records notes and memories in its own stores.
 - **Saved chats** — every conversation is JSON on disk in the per-user data
@@ -98,7 +100,19 @@ never deleted or modified, so nothing is lost if you downgrade.
 
 Named templates live in `<data>/templates.json` (atomic writes).
 Out-of-the-box bundled presets remain read-only package resources in
-`kudos/presets/` and appear as bundled 1:1 templates. On first startup after
+`kudos/presets/` and appear as bundled templates. By default a preset is a
+1:1 chat prompt; a preset can opt into Scene mode and declare its starting
+cast with a small front-matter block:
+
+```markdown
+---
+mode: scene
+persona: June Calloway | The diner's warm, unflappable owner.
+---
+You are the Narrator of Midnight Diner...
+```
+
+On first startup after
 upgrading, saved legacy prompts in `<data>/prompts/` and legacy custom/scene
 settings are imported into templates without deleting the old prompt files.
 Legacy prompt files are no longer used by New Chat.
