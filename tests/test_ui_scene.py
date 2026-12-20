@@ -18,7 +18,13 @@ from kudos.core.templates import (
     save_template,
     template_by_name,
 )
-from kudos.llm.events import ContentDelta, ToolCallDelta
+from kudos.llm.events import (
+    ContentDelta,
+    MemorySaved,
+    ReasoningDelta,
+    ToolActivity,
+    ToolCallDelta,
+)
 from kudos.ui.screens.chat_screen import ChatScreen
 from kudos.ui.screens.menu_screen import MenuScreen
 from kudos.ui.screens.scene_editor_screen import SceneEditorScreen
@@ -842,3 +848,117 @@ async def test_scene_reload_renders_attribution_and_silence(app):
             for widget in app.screen.query(".narrator-box .speaker-title")
         ]
         assert narrator_titles and set(narrator_titles) == {"Narrator"}
+
+
+# -- extra-info toggle and activity indicator ------------------------------------
+
+
+async def test_scene_extra_info_toggle_hides_tools_keeps_scene(app):
+    """In Scene mode hiding extra info keeps persona speech/narration visible."""
+    session = make_scene_session("Toggle scene")
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Kevin steps forward."), trigger_delta("c1")])
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="p1",
+                name="create_entry",
+                arguments=json.dumps(
+                    {
+                        "kind": "character_note",
+                        "title": "Debt",
+                        "content": "Kevin owes the firm money.",
+                    }
+                ),
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("I owe them.")])
+    client.queue_stream([ContentDelta("The room settles.")])
+    engine = SceneEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+
+        app.screen.query_one("#user-input").insert("Begin.")
+        await pilot.press("ctrl+enter")
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+
+        extras = list(app.screen.query(".extra-info"))
+        assert [widget.title for widget in extras] == [
+            "Persona given the floor",
+            "Kevin: Entry created",
+        ]
+        assert all(not widget.display for widget in extras)
+        # Main scene blocks remain visible: Narrator boxes and Kevin's speech.
+        persona_boxes = list(app.screen.query(".persona-box"))
+        assert len(persona_boxes) == 1
+        assert persona_boxes[0].display
+        assert any(
+            "I owe them." in text for text in markdown_sources(app.screen, ".persona-msg")
+        )
+        narrator_boxes = list(app.screen.query(".narrator-box"))
+        assert narrator_boxes and all(box.display for box in narrator_boxes)
+        narrator_texts = markdown_sources(app.screen, ".assistant-msg")
+        assert any("Kevin steps forward." in text for text in narrator_texts)
+        assert any("The room settles." in text for text in narrator_texts)
+
+        await pilot.pause(0.25)
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert all(widget.display for widget in extras)
+
+
+async def test_scene_activity_indicator_uses_narrator_and_persona_names(app):
+    """The indicator picks Narrator or the specific persona display name."""
+    session = make_scene_session("Indicator scene")
+    engine = SceneEngine(FakeClient(), session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        screen = app.screen
+        indicator = screen.query_one("#activity-indicator", Static)
+        assert not indicator.display
+
+        await screen._on_event(ReasoningDelta("Narrator ponders"))
+        assert indicator.display
+        assert str(indicator.render()) == "Narrator is thinking..."
+
+        await screen._on_event(ContentDelta("The room shifts."))
+        assert str(indicator.render()) == "Narrator is responding..."
+
+        await screen._on_event(ReasoningDelta("Kevin ponders", speaker="kevin"))
+        assert str(indicator.render()) == "Kevin is thinking..."
+
+        await screen._on_event(ContentDelta("Hello.", speaker="kevin"))
+        assert str(indicator.render()) == "Kevin is responding..."
+
+        await screen._on_event(
+            ToolActivity(
+                name="create_entry",
+                call_id="p1",
+                arguments=json.dumps(
+                    {
+                        "kind": "character_note",
+                        "title": "Debt",
+                        "content": "Kevin owes the firm money.",
+                    }
+                ),
+                result="Created character note 'Debt'.",
+                speaker="kevin",
+            )
+        )
+        assert str(indicator.render()) == "Kevin is noting down..."
+
+        await screen._on_event(MemorySaved("A shared fact."))
+        assert str(indicator.render()) == "Narrator is noting down..."
+
+        screen._clear_activity()
+        assert not indicator.display
+        assert str(indicator.render()) == ""

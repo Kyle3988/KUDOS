@@ -17,6 +17,12 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
   reasoning stream appears in a collapsible **Thinking** block per turn. Field
   extraction is defensive across server naming differences
   (`reasoning` / `reasoning_content` / `thinking`).
+- **Clean transcript toggle** — the chat header's **Hide extra / Show extra**
+  button hides Thinking blocks and tool-call entries so only the main
+  conversation/scene is visible.
+- **Live activity indicator** — while generating, a line at the bottom of the
+  chat shows what the Narrator, Assistant, or a specific persona is doing
+  (thinking, responding, or noting down).
 - **Structured notes & memories** — the assistant can call four shared tools
   selected by `kind` (`character_note` vs `memory`) and `title`:
   - `list_entries` — discover existing titled entries before acting

@@ -881,3 +881,232 @@ async def test_settings_save_persists_default_template(app, monkeypatch):
         assert app.settings.default_template == "Tea Expert"
         assert app.settings.endpoint == "http://localhost:9999/v1"
         assert saved[0] == app.settings
+
+
+# -- extra-info toggle and activity indicator ---------------------------------
+
+
+async def test_extra_info_toggle_history_preserves_state(app):
+    """The header button hides/reveals saved tool entries without losing state."""
+    from textual.widgets import Button
+
+    session = ChatSession(title="Toggle history", system_prompt="You are Kudos.")
+    session.messages = [
+        Message("user", "Note this."),
+        Message(
+            "assistant",
+            "Let me check.",
+            tool_calls=[
+                ToolCall(
+                    id="c1",
+                    name="create_entry",
+                    arguments=(
+                        '{"kind": "character_note", "title": "Tea", '
+                        '"content": "Kudos likes tea."}'
+                    ),
+                )
+            ],
+        ),
+        Message("tool", "Created character note 'Tea'.", tool_call_id="c1"),
+        Message("assistant", "Done!"),
+    ]
+    engine = ChatEngine(FakeClient(), session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+
+        button = app.screen.query_one("#toggle-extra-info", Button)
+        entries = list(app.screen.query(".extra-info"))
+        assert len(entries) == 1
+        assert entries[0].display
+        assert str(button.label) == "Hide extra"
+        entries[0].collapsed = False
+        await pilot.pause()
+
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert not entries[0].display
+        assert not entries[0].collapsed
+        assert str(button.label) == "Show extra"
+        # Main conversation widgets stay visible.
+        assert all(box.display for box in app.screen.query(".speaker-box"))
+        assert all(msg.display for msg in app.screen.query(".user-msg"))
+
+        await pilot.pause(0.25)
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert entries[0].display
+        assert not entries[0].collapsed
+        assert str(button.label) == "Hide extra"
+
+
+async def test_extra_info_toggle_off_hides_future_stream_widgets(app):
+    """Reasoning/tool widgets mounted while hidden obey the off state."""
+    session = ChatSession(title="Toggle live", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream(
+        [
+            ReasoningDelta("pondering"),
+            ContentDelta("Noting it."),
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=(
+                    '{"kind": "character_note", "title": "Tea", '
+                    '"content": "Kudos likes tea."}'
+                ),
+            ),
+        ]
+    )
+    client.queue_stream([ReasoningDelta("thinking again"), ContentDelta("All done.")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+
+        app.screen.query_one("#user-input").insert("Remember.")
+        await pilot.press("ctrl+enter")
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+
+        extras = list(app.screen.query(".extra-info"))
+        assert len(extras) == 3  # two Thinking blocks + one tool entry
+        assert all(not widget.display for widget in extras)
+        # Main speaker boxes still show both the pre-tool and final replies.
+        visible = [
+            str(getattr(md, "_markdown", ""))
+            for md in app.screen.query(".assistant-msg")
+            if md.display
+        ]
+        assert any("Noting it." in text for text in visible)
+        assert any("All done." in text for text in visible)
+
+        await pilot.pause(0.25)
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert all(widget.display for widget in extras)
+
+
+async def test_extra_info_toggle_mid_stream_and_indicator_stays(app):
+    """Toggle works while streaming; indicator is independent of extra info."""
+    from textual.widgets import Collapsible, Static
+
+    session = ChatSession(title="Mid-stream toggle", system_prompt="You are Kudos.")
+    client = FakeClient()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stream(messages, *, tools=None):
+        client.calls.append({"kind": "stream", "messages": list(messages), "tools": tools})
+        yield ReasoningDelta("secret thought")
+        started.set()
+        await release.wait()
+        yield ContentDelta("Visible reply")
+
+    client.stream = stream  # type: ignore[method-assign]
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Go.")
+        await pilot.press("ctrl+enter")
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await pilot.pause()
+
+        reasoning = app.screen.query_one(".thinking-container", Collapsible)
+        indicator = app.screen.query_one("#activity-indicator", Static)
+        assert reasoning.display
+        assert indicator.display
+        assert str(indicator.render()) == "Assistant is thinking..."
+
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert not reasoning.display
+        assert indicator.display  # Extra info hidden, activity still shown.
+
+        release.set()
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+        assert not indicator.display
+        visible = [
+            str(getattr(md, "_markdown", ""))
+            for md in app.screen.query(".assistant-msg")
+            if md.display
+        ]
+        assert any("Visible reply" in text for text in visible)
+
+
+async def test_activity_indicator_tracks_stages_in_1to1(app):
+    """The indicator moves through thinking -> responding -> noting down."""
+    from textual.widgets import Static
+
+    session = ChatSession(title="Indicator", system_prompt="You are Kudos.")
+    client = FakeClient()
+    reached = {
+        name: asyncio.Event() for name in ("thinking", "responding", "noting")
+    }
+    release = {
+        name: asyncio.Event() for name in ("thinking", "responding", "noting")
+    }
+    call_no = 0
+
+    async def stream(messages, *, tools=None):
+        nonlocal call_no
+        call_no += 1
+        client.calls.append({"kind": "stream", "messages": list(messages), "tools": tools})
+        if call_no == 1:
+            yield ReasoningDelta("pondering")
+            reached["thinking"].set()
+            await release["thinking"].wait()
+            yield ContentDelta("Noting this.")
+            reached["responding"].set()
+            await release["responding"].wait()
+            yield ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=(
+                    '{"kind": "character_note", "title": "Tea", '
+                    '"content": "Kudos likes tea."}'
+                ),
+            )
+        else:
+            reached["noting"].set()
+            await release["noting"].wait()
+            yield ContentDelta("Done.")
+
+    client.stream = stream  # type: ignore[method-assign]
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        indicator = app.screen.query_one("#activity-indicator", Static)
+        assert not indicator.display
+
+        app.screen.query_one("#user-input").insert("Go.")
+        await pilot.press("ctrl+enter")
+
+        assert await wait_until(lambda: reached["thinking"].is_set(), pilot)
+        assert indicator.display
+        assert str(indicator.render()) == "Assistant is thinking..."
+        release["thinking"].set()
+
+        assert await wait_until(lambda: reached["responding"].is_set(), pilot)
+        assert str(indicator.render()) == "Assistant is responding..."
+        release["responding"].set()
+
+        assert await wait_until(lambda: reached["noting"].is_set(), pilot)
+        assert str(indicator.render()) == "Assistant is noting down..."
+        release["noting"].set()
+
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+        assert not indicator.display
+        assert str(indicator.render()) == ""

@@ -100,11 +100,20 @@ class ChatScreen(Screen):
         width: 12;
         margin-left: 1;
     }
+    #chat-header #toggle-extra-info {
+        width: 16;
+    }
     #chat-container {
         height: 1fr;
         width: 100%;
         padding: 1 2;
         scrollbar-size: 1 1;
+    }
+    #activity-indicator {
+        height: 1;
+        width: 100%;
+        padding: 0 2;
+        color: $text-muted;
     }
     #input-container {
         height: 8;
@@ -210,6 +219,9 @@ class ChatScreen(Screen):
         # Speaker of the block currently streaming (None = Narrator/1:1
         # assistant); deltas from a different speaker open a new block.
         self._stream_speaker: str | None = None
+        # Whether Thinking blocks and tool-call entries are visible. Per
+        # screen only; defaults to the traditional full transcript.
+        self._show_extra_info = True
 
     # -- layout -------------------------------------------------------------
 
@@ -218,9 +230,11 @@ class ChatScreen(Screen):
         with Horizontal(id="chat-header"):
             yield Input(value=self.session.title, id="chat-title")
             yield Button("Save", variant="success", id="save-chat")
+            yield Button("Hide extra", id="toggle-extra-info")
             yield Button("Menu", id="back-menu")
         with VerticalScroll(id="chat-container"):
             pass
+        yield Static("", id="activity-indicator")
         with Horizontal(id="input-container"):
             yield TextArea(id="user-input")
             yield Button("Send", variant="primary", id="send-btn")
@@ -229,6 +243,7 @@ class ChatScreen(Screen):
 
     async def on_mount(self) -> None:
         await self._render_history()
+        self.query_one("#activity-indicator", Static).display = False
         self.query_one("#user-input", TextArea).focus()
 
     async def on_unmount(self) -> None:
@@ -364,7 +379,14 @@ class ChatScreen(Screen):
             else base_title
         )
         body = Static(_tool_entry_body(name, arguments, result), classes="tool-body")
-        return Collapsible(body, title=title, collapsed=True, classes="tool-container")
+        entry = Collapsible(
+            body,
+            title=title,
+            collapsed=True,
+            classes="tool-container extra-info",
+        )
+        entry.display = self._show_extra_info
+        return entry
 
     # -- scrolling helpers ----------------------------------------------------
 
@@ -408,6 +430,7 @@ class ChatScreen(Screen):
         self._user_md = Markdown(f"**You:**\n{text}", classes="user-msg")
         await self._mount_scrolled(self._user_md)
         self._set_generating(True)
+        self._set_activity(None, "thinking")
         self._worker = self.run_turn(text)
 
     @work(exclusive=True)
@@ -428,15 +451,18 @@ class ChatScreen(Screen):
         if isinstance(event, ReasoningDelta | ContentDelta):
             await self._switch_speaker_block(event.speaker)
             if isinstance(event, ReasoningDelta):
+                self._set_activity(event.speaker, "thinking")
                 self._reasoning_buf += event.text
                 await self._ensure_reasoning_widget()
             else:
+                self._set_activity(event.speaker, "responding")
                 self._content_buf += event.text
                 await self._ensure_content_widget()
             await self._maybe_flush()
         elif isinstance(event, ToolActivity):
             await self._flush_stream()
             self._reset_round()
+            self._set_activity(event.speaker, "noting down")
             await self._mount_scrolled(
                 self._tool_entry(
                     event.name,
@@ -446,6 +472,7 @@ class ChatScreen(Screen):
                 )
             )
         elif isinstance(event, MemorySaved):
+            self._set_activity(None, "noting down")
             await self._add_system_message(f"Memory saved: {event.content}")
         elif isinstance(event, PersonaRefused):
             await self._flush_stream()
@@ -476,8 +503,12 @@ class ChatScreen(Screen):
             return
         reasoning = Markdown("", classes="reasoning-msg")
         container = Collapsible(
-            reasoning, title="Thinking", collapsed=True, classes="thinking-container"
+            reasoning,
+            title="Thinking",
+            collapsed=True,
+            classes="thinking-container extra-info",
         )
+        container.display = self._show_extra_info
         self._reasoning_md = reasoning
         self._reasoning_box = container
         await self._mount_scrolled(container)
@@ -539,9 +570,36 @@ class ChatScreen(Screen):
         self._pending_text = ""
         self._reset_round()
         self._user_md = None
+        self._clear_activity()
         self._set_generating(False)
         # Keep the conversation safe on disk even if the user forgets to save.
         self._save_chat(silent=True)
+
+    # -- activity indicator -----------------------------------------------------
+
+    def _set_activity(self, speaker: str | None, activity: str) -> None:
+        """Show the live actor/activity line at the bottom of the chat."""
+        indicator = self.query_one("#activity-indicator", Static)
+        indicator.update(f"{self._speaker_label(speaker)} is {activity}...")
+        if not indicator.display:
+            indicator.display = True
+            box = self.query_one("#chat-container", VerticalScroll)
+            if self._at_bottom(box):
+                box.scroll_end(animate=False)
+
+    def _clear_activity(self) -> None:
+        indicator = self.query_one("#activity-indicator", Static)
+        indicator.update("")
+        indicator.display = False
+
+    # -- extra-info visibility --------------------------------------------------
+
+    def _toggle_extra_info(self) -> None:
+        self._show_extra_info = not self._show_extra_info
+        for widget in self.query(".extra-info"):
+            widget.display = self._show_extra_info
+        button = self.query_one("#toggle-extra-info", Button)
+        button.label = "Hide extra" if self._show_extra_info else "Show extra"
 
     def _set_generating(self, generating: bool) -> None:
         # Single source of truth for the flag: the butt-in guard in
@@ -574,6 +632,8 @@ class ChatScreen(Screen):
             self.action_stop_generation()
         elif button_id == "save-chat":
             self._save_chat()
+        elif button_id == "toggle-extra-info":
+            self._toggle_extra_info()
         elif button_id == "back-menu":
             await self._leave_to_menu()
 

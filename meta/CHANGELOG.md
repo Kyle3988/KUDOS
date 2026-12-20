@@ -3,6 +3,30 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.7.0 — 2026-12-20
+
+Feature release: chat transcript extra-info toggle and live activity indicator.
+
+- Added a **Hide extra / Show extra** button in the chat header next to
+  Save/Menu. It hides or shows every Thinking/reasoning block and tool-call
+  entry (Narrator/1:1 calls, `trigger_persona`, and persona note/memory
+  entries) across history reload, live streaming, and widgets mounted while
+  hidden. Main user/assistant/Narrator/persona speech and system notices stay
+  visible; expansion state is preserved; visibility defaults to shown and is
+  per screen (not persisted).
+- Added a single activity indicator line at the bottom of the chat (between
+  transcript and input) visible only while generating. It shows
+  `<actor> is <activity>...` using event speaker attribution: persona display
+  name when present, otherwise Narrator in Scene mode or Assistant in 1:1
+  chats. Activities map to thinking (reasoning deltas), responding (content
+  deltas), and noting down (tool activity / memory saves). It clears on
+  completion, error, Stop/interruption, and leaving; stays independent of the
+  extra-info toggle; and is never saved in the session.
+- Added headless UI tests for history/live/mid-stream toggling, scene
+  conversation visibility, indicator stage transitions, and Scene actor
+  naming. Full suite green (208 passed).
+- Plan: [meta/plans/2026-12-20_v1.7.0-chat-extra-info-toggle-activity-indicator.md](plans/2026-12-20_v1.7.0-chat-extra-info-toggle-activity-indicator.md)
+
 ## v1.6.1 — 2026-12-19
 
 Bug fix release: the v1.6.0 Settings > Scene editor (template library) rendered
