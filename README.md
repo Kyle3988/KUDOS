@@ -47,6 +47,13 @@ Textual APIs with a clean screen-based UI and a UI-free chat engine.
 - **Saved chats** — every conversation is JSON on disk in the per-user data
   directory (`~/.local/share/kudos/chats` by default on Linux), with atomic
   writes, an explicit Save button, and auto-save after each turn.
+- **Rewind or fork a chat** — the chat header's **Rewind** button lists the
+  visible transcript messages. **Rewind** truncates the current chat in place
+  (with confirmation, auto-saved); **Fork here** branches a new saved chat
+  from that point and leaves the original untouched. Selecting a user message
+  restores its text into the input for editing/resending; auto-summary
+  memories covering removed messages are pruned while durable notes and cast
+  state are kept.
 - **Interruptible generation** — stop mid-stream; the session rolls back cleanly
   to its pre-turn state and your typed text is restored.
 

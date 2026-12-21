@@ -3,6 +3,39 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.9.0 — 2026-12-21
+
+Feature release: rewind a chat to a specific message, or fork a new chat from
+that point.
+
+- Added a **Rewind** button in the chat header (disabled while generating and
+  when there are no rewindable messages) opening a `RewindScreen` picker of
+  visible transcript messages (user, Assistant/Narrator, and Scene persona
+  utterances, excluding hidden tool plumbing).
+- **Rewind** truncates the current chat in place with a two-step destructive
+  confirmation, auto-saves immediately, and rebuilds the transcript widgets in
+  place. **Fork here** creates a new saved chat with a fresh `chat_id`, unique
+  `<title> (fork)` / `(fork 2)` title, and deep-copied mode/template/notes/
+  memories/cast, saves it, and opens it in a new `ChatScreen` without touching
+  the original.
+- Selecting a user message removes it from the stored transcript and
+  automatically restores its text into the input box (for both Rewind and
+  Fork); selecting an assistant/Narrator/persona message keeps it as the final
+  stored message and leaves the input empty.
+- Added protocol-safe truncation (`safe_rewind_cut`, `ChatSession.truncate_at`,
+  `ChatSession.fork_at`): cuts never split an assistant `tool_calls` message
+  from its `tool` results (expanding back to the group start), orphan tool
+  results are dropped, auto-summary memories whose `source_indices` intersect
+  the removed tail are pruned, and surviving indices remain valid.
+- Added `transcript_entries` / `TranscriptEntry` and `RewindResult`, kept
+  durable character notes, persona stores/cast, and interruption facts intact,
+  and guarded Rewind/Fork against running mid-generation.
+- Added unit tests for the rewind/fork domain, protocol safety, user-message
+  restore, memory pruning, engine context, fork isolation/dedup, and headless
+  UI tests for picker/confirmation/cancel/rewind/fork/scene rendering. Full
+  suite green (230 passed).
+- Plan: [meta/plans/2026-12-21_v1.9.0-chat-rewind.md](plans/2026-12-21_v1.9.0-chat-rewind.md)
+
 ## v1.8.1 — 2026-12-21
 
 Prompt/behaviour tuning: rebalance Scene mode so personas carry more of the

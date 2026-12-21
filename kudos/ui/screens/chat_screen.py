@@ -15,10 +15,10 @@ from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown
 from textual.worker import Worker
 
 from kudos import paths
-from kudos.core.engine import ChatEngine, EngineEvent
+from kudos.core.engine import ChatEngine, EngineEvent, create_engine
 from kudos.core.scene import SILENCE_MARKER, SceneEngine
-from kudos.core.session import ChatSession, Message, ToolEvent
-from kudos.llm.client import LLMError
+from kudos.core.session import ChatSession, Message, ToolEvent, transcript_entries
+from kudos.llm.client import LLMError, OpenAICompatibleClient
 from kudos.llm.events import (
     ContentDelta,
     MemorySaved,
@@ -27,6 +27,7 @@ from kudos.llm.events import (
     ToolActivity,
     TurnDone,
 )
+from kudos.ui.screens.rewind_screen import RewindScreen
 
 # How often (seconds) streaming buffers are flushed into widgets.
 FLUSH_INTERVAL = 0.2
@@ -102,6 +103,9 @@ class ChatScreen(Screen):
     }
     #chat-header #toggle-extra-info {
         width: 16;
+    }
+    #chat-header #rewind-chat {
+        width: 12;
     }
     #chat-container {
         height: 1fr;
@@ -200,10 +204,17 @@ class ChatScreen(Screen):
         Binding("ctrl+s", "stop_generation", "Stop", priority=True),
     ]
 
-    def __init__(self, session: ChatSession, engine: ChatEngine):
+    def __init__(
+        self,
+        session: ChatSession,
+        engine: ChatEngine,
+        *,
+        initial_input: str = "",
+    ):
         super().__init__()
         self.session = session
         self.engine = engine
+        self._initial_input = initial_input
         self._worker: Worker | None = None
         self._generating = False
         # Streaming state for the current tool-round.
@@ -230,6 +241,7 @@ class ChatScreen(Screen):
         with Horizontal(id="chat-header"):
             yield Input(value=self.session.title, id="chat-title")
             yield Button("Save", variant="success", id="save-chat")
+            yield Button("Rewind", id="rewind-chat", disabled=True)
             yield Button("Hide extra", id="toggle-extra-info")
             yield Button("Menu", id="back-menu")
         with VerticalScroll(id="chat-container"):
@@ -244,7 +256,11 @@ class ChatScreen(Screen):
     async def on_mount(self) -> None:
         await self._render_history()
         self.query_one("#activity-indicator", Static).display = False
-        self.query_one("#user-input", TextArea).focus()
+        input_widget = self.query_one("#user-input", TextArea)
+        if self._initial_input:
+            input_widget.load_text(self._initial_input)
+        input_widget.focus()
+        self._sync_rewind_button()
 
     async def on_unmount(self) -> None:
         await self.engine.client.aclose()
@@ -255,6 +271,12 @@ class ChatScreen(Screen):
         for message in self.session.messages:
             for widget in self._widgets_for_message(message, results):
                 await box.mount(widget)
+
+    async def _rerender_history(self) -> None:
+        """Rebuild the transcript widgets from the current session messages."""
+        box = self.query_one("#chat-container", VerticalScroll)
+        await box.remove_children()
+        await self._render_history()
 
     def _tool_results_by_call_id(self) -> dict[str, tuple[str | None, str, list[ToolEvent]]]:
         """Map tool_call_id -> (speaker, result content, persona tool events).
@@ -607,8 +629,15 @@ class ChatScreen(Screen):
         self._generating = generating
         self.query_one("#send-btn", Button).disabled = generating
         self.query_one("#stop-btn", Button).disabled = not generating
+        self._sync_rewind_button()
         if not generating:
             self.query_one("#user-input", TextArea).focus()
+
+    def _sync_rewind_button(self) -> None:
+        button = self.query_one("#rewind-chat", Button)
+        button.disabled = self._generating or not transcript_entries(
+            self.session.messages
+        )
 
     def action_stop_generation(self) -> None:
         worker = self._worker
@@ -632,10 +661,81 @@ class ChatScreen(Screen):
             self.action_stop_generation()
         elif button_id == "save-chat":
             self._save_chat()
+        elif button_id == "rewind-chat":
+            if not self._generating and transcript_entries(self.session.messages):
+                self.app.push_screen(RewindScreen(self.session, self))
         elif button_id == "toggle-extra-info":
             self._toggle_extra_info()
         elif button_id == "back-menu":
             await self._leave_to_menu()
+
+    # -- rewind / fork ----------------------------------------------------------
+
+    async def apply_rewind(self, target_index: int) -> None:
+        """Destructively rewind this chat and refresh the transcript."""
+        if self._generating:
+            self.app.notify(
+                "Stop generation before rewinding.", severity="warning"
+            )
+            return
+        try:
+            result = self.session.truncate_at(target_index)
+        except ValueError as error:
+            self.app.notify(str(error), severity="error")
+            return
+        self._reset_round()
+        self._user_md = None
+        await self._rerender_history()
+        if result.restored_user_text is not None:
+            input_widget = self.query_one("#user-input", TextArea)
+            input_widget.load_text(result.restored_user_text)
+            input_widget.focus()
+        self._sync_rewind_button()
+        self._save_chat(silent=True)
+        self.app.notify(
+            f"Rewound: {result.removed_messages} message(s) removed",
+            severity="information",
+        )
+
+    async def apply_fork(self, target_index: int) -> None:
+        """Create a new chat from *target_index* and open it."""
+        if self._generating:
+            self.app.notify(
+                "Stop generation before forking.", severity="warning"
+            )
+            return
+        if not self._save_chat(silent=True):
+            return
+        taken_titles = [chat.title for chat in self.app.storage.list_chats()]
+        try:
+            fork, result = self.session.fork_at(
+                target_index, taken_titles=taken_titles
+            )
+        except ValueError as error:
+            self.app.notify(str(error), severity="error")
+            return
+        try:
+            self.app.storage.save(fork)
+        except OSError as error:
+            self.app.notify(
+                f"Could not save forked chat: {error}", severity="error"
+            )
+            return
+        settings = self.app.settings
+        client = OpenAICompatibleClient(
+            settings.normalized_endpoint(), settings.model, settings.api_key
+        )
+        engine = create_engine(client, fork, settings)
+        self.app.notify(
+            f"Forked chat saved as '{fork.title}'", severity="information"
+        )
+        self.app.switch_screen(
+            ChatScreen(
+                fork,
+                engine,
+                initial_input=result.restored_user_text or "",
+            )
+        )
 
     async def _leave_to_menu(self) -> None:
         worker = self._worker
@@ -648,15 +748,16 @@ class ChatScreen(Screen):
         self._save_chat(silent=True)
         self.app.pop_screen()
 
-    def _save_chat(self, silent: bool = False) -> None:
+    def _save_chat(self, silent: bool = False) -> bool:
         title = self.query_one("#chat-title", Input).value.strip() or "Untitled chat"
         self.session.title = title
         try:
             path = self.app.storage.save(self.session)
         except OSError as error:
             self.app.notify(f"Could not save chat: {error}", severity="error")
-            return
+            return False
         if not silent:
             self.app.notify(
                 f"Saved to {paths.shorten_path(path)}", severity="information"
             )
+        return True

@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import copy
 import re
+import uuid
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Any
-import uuid
 
 MODE_CHAT = "chat"
 """One-on-one conversation: a single persona/assistant talking to the user."""
@@ -67,6 +68,174 @@ def unique_title(base: str, taken_titles: list[str]) -> str:
         candidate = f"{cleaned} ({counter})"
         counter += 1
     return candidate
+
+
+@dataclass(frozen=True)
+class TranscriptEntry:
+    """One rewindable visible transcript message.
+
+    ``index`` is the message's position in ``ChatSession.messages`` (needed by
+    rewind/fork); ``preview`` is a single-line excerpt for the picker.
+    Hidden tool plumbing (tool results without a speaker) is not listed.
+    """
+
+    index: int
+    role: str
+    speaker: str | None
+    preview: str
+
+
+def transcript_entries(
+    messages: list[Message], *, preview_limit: int = 80
+) -> list[TranscriptEntry]:
+    """List visible, rewindable transcript messages in display order."""
+    entries: list[TranscriptEntry] = []
+    for index, message in enumerate(messages):
+        text = ""
+        speaker: str | None = None
+        if message.role == "user":
+            text = message.content
+        elif message.role == "assistant":
+            text = message.content
+        elif message.role == "tool" and message.speaker:
+            text = message.content
+            speaker = message.speaker
+        else:
+            continue
+        cleaned = " ".join(text.split())
+        if not cleaned:
+            continue
+        if len(cleaned) > preview_limit:
+            cleaned = cleaned[: max(0, preview_limit - 3)].rstrip() + "..."
+        entries.append(
+            TranscriptEntry(
+                index=index,
+                role=message.role,
+                speaker=speaker,
+                preview=cleaned,
+            )
+        )
+    return entries
+
+
+@dataclass
+class RewindResult:
+    """Summary of a rewind/fork truncation (also used for confirmation UI)."""
+
+    removed_messages: int
+    removed_memories: int
+    cut_index: int
+    restored_user_text: str | None = None
+
+
+def _owner_assistant_index(messages: list[Message], tool_index: int) -> int | None:
+    """Index of the nearest preceding assistant tool-call owner of a result."""
+    tool_message = messages[tool_index]
+    for index in range(tool_index - 1, -1, -1):
+        message = messages[index]
+        if message.role == "assistant" and message.tool_calls:
+            if any(call.id == tool_message.tool_call_id for call in message.tool_calls):
+                return index
+    return None
+
+
+def safe_rewind_cut(
+    messages: list[Message], target_index: int, *, include_target: bool = True
+) -> int:
+    """Exclusive cut index that never splits an assistant tool-call group."""
+    if not 0 <= target_index < len(messages):
+        raise ValueError("Rewind target is out of range.")
+    cut = target_index + (1 if include_target else 0)
+    cut = max(0, min(cut, len(messages)))
+    while cut > 0:
+        last = messages[cut - 1]
+        if last.role == "assistant" and last.tool_calls:
+            # Its tool results lie after the cut; drop the call too.
+            cut -= 1
+            continue
+        if last.role == "tool":
+            owner_index = _owner_assistant_index(messages, cut - 1)
+            if owner_index is None:
+                # Orphan tool result without a call: drop it.
+                cut -= 1
+                continue
+            owner = messages[owner_index]
+            required = {call.id for call in owner.tool_calls or []}
+            kept_ids = {
+                message.tool_call_id
+                for message in messages[owner_index + 1 : cut]
+                if message.role == "tool"
+            }
+            if not required.issubset(kept_ids):
+                cut = owner_index
+                continue
+        break
+    return cut
+
+
+def _sanitize_history(messages: list[Message]) -> list[Message]:
+    """Drop orphan tool results and incomplete assistant tool-call groups."""
+    cleaned: list[Message] = []
+    index = 0
+    while index < len(messages):
+        message = messages[index]
+        if message.role == "assistant" and message.tool_calls:
+            end = index + 1
+            while end < len(messages) and messages[end].role == "tool":
+                end += 1
+            results = messages[index + 1 : end]
+            required = {call.id for call in message.tool_calls}
+            if all(any(result.tool_call_id == call_id for result in results) for call_id in required):
+                cleaned.append(message)
+                cleaned.extend(
+                    result for result in results if result.tool_call_id in required
+                )
+            index = end
+            continue
+        if message.role == "tool":
+            # Orphan result (no contiguous owning assistant call).
+            index += 1
+            continue
+        cleaned.append(message)
+        index += 1
+    return cleaned
+
+
+def _rewind_plan(
+    messages: list[Message],
+    memories: list[MemoryEntry],
+    target_index: int,
+    *,
+    include_target: bool,
+) -> tuple[list[Message], list[MemoryEntry], RewindResult]:
+    if not 0 <= target_index < len(messages):
+        raise ValueError("Rewind target is out of range.")
+    target = messages[target_index]
+    if not (
+        target.role in ("user", "assistant")
+        or (target.role == "tool" and target.speaker)
+    ):
+        raise ValueError("That message cannot be a rewind target.")
+    cut = safe_rewind_cut(messages, target_index, include_target=include_target)
+    kept = _sanitize_history(messages[:cut])
+    restored: str | None = None
+    if kept and kept[-1].role == "user":
+        restored = kept.pop().content
+    new_length = len(kept)
+    kept_memories: list[MemoryEntry] = []
+    removed_memories = 0
+    for memory in memories:
+        if any(index >= new_length for index in memory.source_indices):
+            removed_memories += 1
+        else:
+            kept_memories.append(memory)
+    result = RewindResult(
+        removed_messages=len(messages) - new_length,
+        removed_memories=removed_memories,
+        cut_index=new_length,
+        restored_user_text=restored,
+    )
+    return kept, kept_memories, result
 
 
 def format_entry_line(entry: Any) -> str:
@@ -560,6 +729,67 @@ class ChatSession(EntryStoreMixin):
             # last (the Narrator prompt shows the most recent ones).
             self.interruption_facts.append(cleaned)
             self.touch()
+
+    def preview_rewind(
+        self, target_index: int, *, include_target: bool = True
+    ) -> RewindResult:
+        """Describe a rewind/fork without mutating the session."""
+        _messages, _memories, result = _rewind_plan(
+            self.messages,
+            self.memories,
+            target_index,
+            include_target=include_target,
+        )
+        return result
+
+    def truncate_at(
+        self, target_index: int, *, include_target: bool = True
+    ) -> RewindResult:
+        """Destructively rewind the transcript to *target_index*.
+
+        Keeps the target message unless it is a user message (or the cut
+        leaves a trailing user message): that message is popped from history
+        and returned as ``restored_user_text`` so the UI can prefill it.
+        Auto-summary memories covering removed indices are pruned; durable
+        notes, persona stores, and interruption facts are preserved.
+        """
+        messages, memories, result = _rewind_plan(
+            self.messages,
+            self.memories,
+            target_index,
+            include_target=include_target,
+        )
+        self.messages = messages
+        self.memories = memories
+        self.touch()
+        return result
+
+    def fork_at(
+        self,
+        target_index: int,
+        *,
+        include_target: bool = True,
+        taken_titles: list[str] | None = None,
+    ) -> tuple[ChatSession, RewindResult]:
+        """Return a truncated deep-copied chat (new id) plus its rewind info.
+
+        The original session is never mutated. The fork's title becomes
+        ``<title> (fork)``, deduplicated against *taken_titles*.
+        """
+        fork = copy.deepcopy(self)
+        fork.chat_id = uuid.uuid4().hex
+        fork.created_at = _now()
+        fork.updated_at = fork.created_at
+        base = normalize_title(self.title) or "Untitled chat"
+        taken_keys = {title_key(title) for title in (taken_titles or [])}
+        candidate = f"{base} (fork)"
+        counter = 2
+        while title_key(candidate) in taken_keys:
+            candidate = f"{base} (fork {counter})"
+            counter += 1
+        fork.title = candidate
+        result = fork.truncate_at(target_index, include_target=include_target)
+        return fork, result
 
     def add_character_note(
         self, note: str, *, title: str | None = None
