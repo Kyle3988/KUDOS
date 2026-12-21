@@ -43,7 +43,6 @@ from kudos.core.session import (
 from kudos.llm.client import OpenAICompatibleClient
 from kudos.llm.events import (
     ContentDelta,
-    MemorySaved,
     PersonaRefused,
     ReasoningDelta,
     ToolActivity,
@@ -428,9 +427,7 @@ class SceneEngine(ChatEngine):
         if not result.ok:
             result_text = f"Error: {result.message}"
         else:
-            memory, override = self._apply_tool_effect(call.name, result.data or {})
-            if memory:
-                await on_event(MemorySaved(memory))
+            override = self._apply_tool_effect(call.name, result.data or {})
             result_text = override or result.message
         await on_event(
             ToolActivity(
@@ -446,54 +443,51 @@ class SceneEngine(ChatEngine):
 
     def _apply_tool_effect(
         self, name: str, data: dict[str, Any]
-    ) -> tuple[str | None, str | None]:
+    ) -> str | None:
         """Apply one non-trigger tool's side effects.
 
-        Returns ``(memory_to_announce, result_text_override)``: the memory is
-        a chat-level memory content to emit as ``MemorySaved`` (persona-level
-        memories stay silent - the persona owns them), and the override
-        replaces the default result message with scene-aware text.
+        Returns ``result_text_override`` when the default tool message should
+        be replaced with scene-aware text (``None`` keeps it). Memory writes
+        are reported through their :class:`ToolActivity` entry only.
         """
         if name in ENTRY_TOOLS:
             raw_persona = str(data.get("persona_id") or "").strip()
             if raw_persona:
                 persona = self._resolve_persona(raw_persona)
                 if persona is None:
-                    return None, (
+                    return (
                         f"Error: No persona '{raw_persona}'. "
                         "Use list_personas to see the cast."
                     )
                 store: Any = persona
             else:
                 store = self.session
-            result_text, memory_content = apply_entry_operation(store, name, data)
+            result_text = apply_entry_operation(store, name, data)
             if not result_text.startswith("Error:"):
                 self.session.touch()
-            if memory_content is not None and store is self.session:
-                return memory_content, result_text
-            return None, result_text
+            return result_text
         if name == TOOL_LIST_PERSONAS:
             if not self.session.personas:
-                return None, "The cast is empty. Use create_persona to add someone."
-            return None, format_roster(self.session)
+                return "The cast is empty. Use create_persona to add someone."
+            return format_roster(self.session)
         if name == TOOL_CREATE_PERSONA:
             persona = self.session.add_persona(
                 str(data.get("name", "")), str(data.get("description", ""))
             )
             data["persona_id"] = persona.id
-            return None, (
+            return (
                 f"Created persona '{persona.name}' (id: {persona.id}). "
                 "They are active in the scene."
             )
         if name == TOOL_DEACTIVATE_PERSONA:
             persona = self._resolve_persona(data.get("persona_id"))
             if persona is None:
-                return None, (
+                return (
                     f"Error: No persona '{data.get('persona_id')}'. "
                     "Use list_personas to see the cast."
                 )
             if not persona.active:
-                return None, (
+                return (
                     f"{persona.name} was already deactivated. They keep their "
                     "memories and can be reactivated."
                 )
@@ -501,7 +495,7 @@ class SceneEngine(ChatEngine):
             persona.deactivated_reason = str(data.get("reason", ""))
             self.session.touch()
             reason = persona.deactivated_reason or "no reason given"
-            return None, (
+            return (
                 f"{persona.name} is now deactivated ({reason}). They are out "
                 "of the scene but keep their memories and character notes; "
                 "reactivate_persona brings them back."
@@ -509,17 +503,17 @@ class SceneEngine(ChatEngine):
         if name == TOOL_REACTIVATE_PERSONA:
             persona = self._resolve_persona(data.get("persona_id"))
             if persona is None:
-                return None, (
+                return (
                     f"Error: No persona '{data.get('persona_id')}'. "
                     "Use list_personas to see the cast."
                 )
             if persona.active:
-                return None, f"{persona.name} is already active in the scene."
+                return f"{persona.name} is already active in the scene."
             persona.active = True
             persona.deactivated_reason = ""
             self.session.touch()
-            return None, f"{persona.name} is back in the scene and active."
-        return None, None
+            return f"{persona.name} is back in the scene and active."
+        return None
 
     async def _run_trigger(self, call: ToolCall, on_event: EventCallback) -> None:
         """Run one trigger_persona call: validate, stream the persona, record."""
@@ -694,7 +688,7 @@ class SceneEngine(ChatEngine):
                     "Use edit_entry to update it.",
                     False,
                 )
-        result_text, _memory = apply_entry_operation(persona, call.name, data)
+        result_text = apply_entry_operation(persona, call.name, data)
         changed = (
             call.name in (TOOL_CREATE_ENTRY, TOOL_EDIT_ENTRY, TOOL_DELETE_ENTRY)
             and not result_text.startswith("Error:")

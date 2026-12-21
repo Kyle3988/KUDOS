@@ -1,0 +1,6 @@
+# Pinned versions used for reproducible CI builds (see README "Build locally").
+# Verified with Python 3.13. Bump deliberately; a new Textual/PyInstaller release
+# should be tested before updating this file.
+textual==8.2.8
+httpx==0.28.1
+pyinstaller==6.16.0

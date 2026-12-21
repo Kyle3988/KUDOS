@@ -231,8 +231,9 @@ class ChatScreen(Screen):
         # assistant); deltas from a different speaker open a new block.
         self._stream_speaker: str | None = None
         # Whether Thinking blocks and tool-call entries are visible. Per
-        # screen only; defaults to the traditional full transcript.
-        self._show_extra_info = True
+        # screen only; starts hidden for a clean transcript, revealed via the
+        # header's "Show extra" button.
+        self._show_extra_info = False
 
     # -- layout -------------------------------------------------------------
 
@@ -242,7 +243,7 @@ class ChatScreen(Screen):
             yield Input(value=self.session.title, id="chat-title")
             yield Button("Save", variant="success", id="save-chat")
             yield Button("Rewind", id="rewind-chat", disabled=True)
-            yield Button("Hide extra", id="toggle-extra-info")
+            yield Button("Show extra", id="toggle-extra-info")
             yield Button("Menu", id="back-menu")
         with VerticalScroll(id="chat-container"):
             pass

@@ -29,6 +29,22 @@ def test_midnight_diner_is_a_scene_preset_with_cast():
     assert all(persona.description for persona in preset.personas)
 
 
+def test_dungeon_master_is_a_scene_preset_without_pregenerated_personas():
+    preset = load_preset("Dungeon Master")
+    assert preset.mode == MODE_SCENE
+    assert preset.personas == ()
+    content = preset.content.lower()
+    assert "dungeon master" in content
+    for tool in (
+        "trigger_persona",
+        "create_persona",
+        "list_personas",
+        "deactivate_persona",
+        "reactivate_persona",
+    ):
+        assert tool in preset.content
+
+
 def test_presets_have_content():
     for preset in list_presets():
         assert len(preset.content) > 50, preset.name

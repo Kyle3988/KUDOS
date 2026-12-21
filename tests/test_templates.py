@@ -35,7 +35,7 @@ def test_bundled_templates_are_read_only_templates():
     ]
     assert all(template.builtin for template in bundled)
     assert {template.name: template.mode for template in bundled} == {
-        "Dungeon Master": MODE_CHAT,
+        "Dungeon Master": MODE_SCENE,
         "Kudos default": MODE_CHAT,
         "Midnight Diner": MODE_SCENE,
         "Potato Consultant": MODE_CHAT,

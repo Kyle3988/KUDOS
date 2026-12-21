@@ -74,14 +74,12 @@ Conversation:
 
 def apply_entry_operation(
     store: Any, name: str, data: dict[str, Any]
-) -> tuple[str, str | None]:
+) -> str:
     """Apply one validated structured-entry tool call to *store*.
 
     ``store`` is a :class:`ChatSession` or :class:`Persona` (both implement
-    :class:`EntryStoreMixin`). Returns ``(result_text, memory_content)``:
-    failures start with ``"Error:"`` (returned to the model and shown on the
-    tool entry), and ``memory_content`` is set when a memory was created or
-    edited so the caller can announce/emit it as appropriate.
+    :class:`EntryStoreMixin`). Returns the tool result text shown on the tool
+    entry and sent back to the model; failures start with ``"Error:"``.
     """
     kind = str(data.get("kind") or "")
     label = ENTRY_LABELS.get(kind, "entry")
@@ -89,28 +87,26 @@ def apply_entry_operation(
         if name == TOOL_LIST_ENTRIES:
             entries = store.list_entries(kind)
             if not entries:
-                return f"No {label} entries.", None
+                return f"No {label} entries."
             lines = [f"{label.capitalize()} entries:"]
             lines.extend(format_entry_line(entry) for entry in entries)
-            return "\n".join(lines), None
+            return "\n".join(lines)
         if name == TOOL_CREATE_ENTRY:
             entry = store.create_entry(
                 kind, str(data.get("title") or ""), str(data.get("content") or "")
             )
-            memory = entry.content if kind == ENTRY_KIND_MEMORY else None
-            return f"Created {label} '{entry.title}'.", memory
+            return f"Created {label} '{entry.title}'."
         if name == TOOL_EDIT_ENTRY:
             entry = store.edit_entry(
                 kind, str(data.get("title") or ""), str(data.get("content") or "")
             )
-            memory = entry.content if kind == ENTRY_KIND_MEMORY else None
-            return f"Updated {label} '{entry.title}'.", memory
+            return f"Updated {label} '{entry.title}'."
         if name == TOOL_DELETE_ENTRY:
             entry = store.delete_entry(kind, str(data.get("title") or ""))
-            return f"Deleted {label} '{entry.title}'.", None
+            return f"Deleted {label} '{entry.title}'."
     except EntryError as error:
-        return f"Error: {error}", None
-    return f"Error: Unknown entry operation: {name}", None
+        return f"Error: {error}"
+    return f"Error: Unknown entry operation: {name}"
 
 
 class ChatEngine:
@@ -203,13 +199,11 @@ class ChatEngine:
         if not result.ok:
             result_text = f"Error: {result.message}"
         elif call.name in ENTRY_TOOLS:
-            result_text, memory_content = apply_entry_operation(
+            result_text = apply_entry_operation(
                 self.session, call.name, result.data or {}
             )
             if not result_text.startswith("Error:"):
                 self.session.touch()
-            if memory_content is not None:
-                await on_event(MemorySaved(memory_content))
         else:
             result_text = result.message
         await on_event(

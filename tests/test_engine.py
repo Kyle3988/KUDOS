@@ -129,8 +129,12 @@ async def test_tool_loop_create_memory():
     assert session.memories[0].title == "Mondays"
     assert session.memories[0].content == "The user hates Mondays."
     assert session.memories[0].source_indices == []
-    assert [event.content for event in collector.of_type(MemorySaved)] == [
-        "The user hates Mondays."
+    # Entry tools report through their ToolActivity block only; no duplicate
+    # MemorySaved system notice.
+    assert collector.of_type(MemorySaved) == []
+    activities = collector.of_type(ToolActivity)
+    assert [(a.name, a.result) for a in activities] == [
+        ("create_entry", "Created memory 'Mondays'.")
     ]
 
 

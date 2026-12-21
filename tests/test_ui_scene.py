@@ -941,8 +941,6 @@ async def test_scene_extra_info_toggle_hides_tools_keeps_scene(app):
     async with app.run_test() as pilot:
         app.push_screen(ChatScreen(session, engine))
         await pilot.pause()
-        await pilot.click("#toggle-extra-info")
-        await pilot.pause()
 
         app.screen.query_one("#user-input").insert("Begin.")
         await pilot.press("ctrl+enter")

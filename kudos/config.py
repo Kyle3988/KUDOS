@@ -22,7 +22,7 @@ SETTINGS_PATH = _DEFAULT_SETTINGS_PATH
 """Compatibility snapshot; resolution is dynamic unless this is patched."""
 
 DEFAULT_ENDPOINT = "http://localhost:11434/v1"
-DEFAULT_MODEL = "qwen3:8b"
+DEFAULT_MODEL = "gemma4-64k"
 DEFAULT_PROMPT = "Kudos default"
 """Bundled preset used for new chats when no explicit default was chosen."""
 

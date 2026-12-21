@@ -1,6 +1,6 @@
 """KUDOS entry point: python3 main.py"""
 
-from kudos.ui.app import KudosApp
+from kudos.__main__ import main
 
 if __name__ == "__main__":
-    KudosApp().run()
+    raise SystemExit(main())

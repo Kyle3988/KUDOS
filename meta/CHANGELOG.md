@@ -3,6 +3,57 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v2.0.0 — 2026-12-21
+
+Major release: automated Linux/Windows builds, README overhaul, MIT license,
+and public-launch project files.
+
+- Added GitHub Actions workflow (`.github/workflows/build.yml`) that runs
+  `pytest` on every push/PR and builds PyInstaller onefile binaries for Linux
+  (`ubuntu-22.04`, glibc 2.35+) and Windows (`windows-latest`) on pushes to
+  `main` and `v*` tags.
+- Pushes to `main` refresh a rolling prerelease tagged `dev-latest` with
+  `kudos-<version>-linux-x86_64.tar.gz`,
+  `kudos-<version>-windows-x86_64.zip`, and per-platform
+  `SHA256SUMS-<platform>` files, so builds are downloadable without a GitHub
+  login. Version tags verify `vX.Y.Z == __version__` and publish a GitHub
+  Release with notes extracted from this changelog.
+- Added `packaging/kudos.spec` (bundles `kudos/presets/*.md` and Textual data),
+  `packaging/constraints.txt` (pinned textual 8.2.8, httpx 0.28.1,
+  pyinstaller 6.16.0), and `packaging/README.md`.
+- Added `--version` / `--help` handling and a `main()` entry point to
+  `kudos/__main__.py`; `main.py` now delegates to it. CI smoke-tests frozen
+  binaries with `kudos --version`.
+- Changed the default model (`DEFAULT_MODEL`) and setup-screen placeholder from
+  `qwen3:8b` to `gemma4-64k`, matching the new Ollama quick start.
+- Rewrote the README: prominent AI disclosure, build-status/release badges,
+  "Run it" download instructions, Ollama quick start with a `Modelfile`
+  creating `gemma4-64k` at `num_ctx 65536`, "Build locally" (renamed from
+  "Install & run"), an illustrated "What can it do?" explaining Narrator,
+  Assistant, and personas with screenshots in `screenshots/`, a Settings
+  "what influences what" section, and a known-limitations section.
+- Tool-call entries and Thinking blocks are now hidden by default when a chat
+  opens (the header button starts as **Show extra**); click it to reveal them.
+- Added public-launch files: MIT `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`,
+  issue templates + PR template, Dependabot config, `pyproject.toml` (dynamic
+  version, `kudos` console script, preset package data), and `.gitattributes`.
+- Added CLI tests for `--version` and `--help`.
+- Removed the duplicate "Memory saved: ..." system notice shown above
+  `create_entry`/`edit_entry` tool blocks; entry writes are now reported only
+  through the expandable tool-call entry. Background auto-summary memories
+  keep their notice.
+- Converted the bundled `Dungeon Master` preset to Scene mode with no
+  pregenerated personas; its prompt now frames the Dungeon Master as the
+  Narrator who creates and triggers NPC personas dynamically and tracks
+  continuity with the shared entry tools.
+- Refreshed all bundled preset prompts (`Kudos default`, `Midnight Diner`,
+  `Potato Consultant`, `Spaceship AI`) to match the current entry and Scene
+  tools, `character_note`/`memory` semantics, and narrator/persona boundaries;
+  renamed the `Spaceship AI` persona from `KUN0` to `KUDOS`.
+- Corrected the README Scene-mode list: the bundled Scene presets are
+  `Midnight Diner` and `Dungeon Master` (`Spaceship AI` is a 1:1 chat preset).
+- Plan: [meta/plans/2026-12-21_v2.0.0-ci-builds-readme-public.md](plans/2026-12-21_v2.0.0-ci-builds-readme-public.md)
+
 ## v1.9.0 — 2026-12-21
 
 Feature release: rewind a chat to a specific message, or fork a new chat from

@@ -1,0 +1,65 @@
+name: Bug report
+description: Something in KUDOS does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please do not include API keys or private chat logs.
+  - type: input
+    id: version
+    attributes:
+      label: KUDOS version
+      description: Output of `kudos --version` (or `kudos/__init__.py` if running from source)
+      placeholder: kudos 2.0.0
+    validations:
+      required: true
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux
+        - Windows
+        - macOS
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How are you running KUDOS?
+      options:
+        - Prebuilt binary from a release / dev-latest
+        - From source (python3 main.py)
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: endpoint
+    attributes:
+      label: LLM endpoint / server
+      description: e.g. Ollama, LM Studio, vLLM, remote API (no API keys!)
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open ...
+        2. Select ...
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Include the full error/traceback if available (redact secrets).
+    validations:
+      required: true

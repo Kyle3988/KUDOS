@@ -1,3 +1,3 @@
 """KUDOS - a local AI companion TUI built on OpenAI-compatible endpoints."""
 
-__version__ = "1.9.0"
+__version__ = "2.0.0"

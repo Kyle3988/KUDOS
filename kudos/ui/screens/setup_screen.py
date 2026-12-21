@@ -93,7 +93,7 @@ class SetupScreen(Screen):
                     id="api-key",
                 )
                 yield Label("Model")
-                yield Input(value=self.app.settings.model, placeholder="qwen3:8b", id="model")
+                yield Input(value=self.app.settings.model, placeholder="gemma4-64k", id="model")
                 yield Label("Template")
                 yield Select(
                     self._template_options(), id="template-select", prompt="Choose a template"

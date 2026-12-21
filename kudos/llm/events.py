@@ -69,7 +69,11 @@ class ToolActivity:
 
 @dataclass
 class MemorySaved:
-    """Engine-level notice that a long-term memory was recorded."""
+    """Engine-level notice that a background long-term memory was recorded.
+
+    Emitted for automatic conversation summaries (which have no tool-call
+    entry). Entry-tool writes are reported through :class:`ToolActivity` only.
+    """
 
     content: str
 

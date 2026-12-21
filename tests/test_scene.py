@@ -300,9 +300,15 @@ async def test_narrator_structured_entry_tools_scope_to_persona_or_session():
     assert results[1] == "Created memory 'World'."
     assert results[2] == "Updated character note 'Debt'."
     assert "Debt: Kevin owes the firm a large sum." in results[3]
-    # Chat-level memory creation is announced; persona-scoped writes are not.
-    assert [event.content for event in collector.of_type(MemorySaved)] == [
-        "The dinner is at the rooftop."
+    # Entry writes are reported through ToolActivity only (no duplicate
+    # MemorySaved system notice), for chat-level and persona-scoped entries.
+    assert collector.of_type(MemorySaved) == []
+    activities = collector.of_type(ToolActivity)
+    assert [(a.name, a.result) for a in activities] == [
+        ("create_entry", "Created character note 'Debt'."),
+        ("create_entry", "Created memory 'World'."),
+        ("edit_entry", "Updated character note 'Debt'."),
+        ("list_entries", results[3]),
     ]
     prompt = build_persona_prompt(session, kevin)
     assert "- Debt: Kevin owes the firm a large sum." in prompt

@@ -422,6 +422,46 @@ async def test_tool_activity_shown_in_transcript(app):
         assert not any("create_entry" in t for t in system_texts)
 
 
+async def test_memory_entry_tool_has_no_duplicate_notice(app):
+    session = ChatSession(title="Memory", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream(
+        [
+            ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="create_entry",
+                arguments=(
+                    '{"kind": "memory", "title": "Diner", '
+                    '"content": "A rain-soaked roadside diner."}'
+                ),
+            )
+        ]
+    )
+    client.queue_stream([ContentDelta("Noted.")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Remember the diner.")
+        await pilot.press("ctrl+enter")
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+
+        assert [(m.title, m.content) for m in session.memories] == [
+            ("Diner", "A rain-soaked roadside diner.")
+        ]
+        entries = list(app.screen.query("#chat-container Collapsible"))
+        assert [entry.title for entry in entries] == ["Entry created"]
+        # The tool entry already carries the memory; no "Memory saved:" notice.
+        system_texts = [
+            str(getattr(w, "_markdown", ""))
+            for w in app.screen.query("#chat-container .system-msg")
+        ]
+        assert system_texts == []
+
+
 def test_format_tool_arguments_variants():
     """Argument pretty-printing: key/value lines, raw fallback, empty cases."""
     from kudos.ui.screens.chat_screen import _format_tool_arguments
@@ -921,11 +961,17 @@ async def test_extra_info_toggle_history_preserves_state(app):
         button = app.screen.query_one("#toggle-extra-info", Button)
         entries = list(app.screen.query(".extra-info"))
         assert len(entries) == 1
+        assert not entries[0].display
+        assert str(button.label) == "Show extra"
+
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
         assert entries[0].display
         assert str(button.label) == "Hide extra"
         entries[0].collapsed = False
         await pilot.pause()
 
+        await pilot.pause(0.25)
         await pilot.click("#toggle-extra-info")
         await pilot.pause()
         assert not entries[0].display
@@ -944,7 +990,7 @@ async def test_extra_info_toggle_history_preserves_state(app):
 
 
 async def test_extra_info_toggle_off_hides_future_stream_widgets(app):
-    """Reasoning/tool widgets mounted while hidden obey the off state."""
+    """Reasoning/tool widgets mounted while hidden stay hidden (default off)."""
     session = ChatSession(title="Toggle live", system_prompt="You are Kudos.")
     client = FakeClient()
     client.queue_stream(
@@ -968,8 +1014,7 @@ async def test_extra_info_toggle_off_hides_future_stream_widgets(app):
     async with app.run_test() as pilot:
         app.push_screen(ChatScreen(session, engine))
         await pilot.pause()
-        await pilot.click("#toggle-extra-info")
-        await pilot.pause()
+        assert not app.screen._show_extra_info
 
         app.screen.query_one("#user-input").insert("Remember.")
         await pilot.press("ctrl+enter")
@@ -1023,10 +1068,16 @@ async def test_extra_info_toggle_mid_stream_and_indicator_stays(app):
 
         reasoning = app.screen.query_one(".thinking-container", Collapsible)
         indicator = app.screen.query_one("#activity-indicator", Static)
-        assert reasoning.display
+        assert not reasoning.display  # hidden by default
         assert indicator.display
         assert str(indicator.render()) == "Assistant is thinking..."
 
+        await pilot.click("#toggle-extra-info")
+        await pilot.pause()
+        assert reasoning.display
+        assert indicator.display  # Extra info visible, activity still shown.
+
+        await pilot.pause(0.25)
         await pilot.click("#toggle-extra-info")
         await pilot.pause()
         assert not reasoning.display
