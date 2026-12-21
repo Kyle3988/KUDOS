@@ -3,6 +3,29 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v1.8.1 — 2026-12-21
+
+Prompt/behaviour tuning: rebalance Scene mode so personas carry more of the
+scene and the Narrator narrates less.
+
+- Tightened the Narrator prompts (`DEFAULT_NARRATOR_PROMPT`,
+  `NARRATOR_INSTRUCTIONS`) to forbid narrating persona dialogue, thoughts,
+  feelings, or actions and to keep narration lean (world, setting, events,
+  consequences). Narrator can trigger one or several personas per turn when
+  the moment calls for it, letting them take beats instead of narrating for
+  them.
+- Made bare `trigger_persona` calls without `direction` the default. Direction
+  is now reserved for plot-required information or story-driven influence and
+  is explicitly discouraged in ordinary/interactive exchanges. Updated the
+  `trigger_persona` tool schema and `direction` description to match.
+- Gave personas more initiative in `PERSONA_INSTRUCTIONS`, loosened the beat
+  length guidance from "one to three short sentences" to "usually one to four
+  sentences" of dialogue and action, and replaced the no-direction cue with an
+  explicit "[No direction given] React freely..." prompt.
+- Updated Scene/tool tests for the new prompt and schema guidance. Full suite
+  green (213 passed).
+- Plan: [meta/plans/2026-12-21_v1.8.1-scene-narrator-persona-balance.md](plans/2026-12-21_v1.8.1-scene-narrator-persona-balance.md)
+
 ## v1.8.0 — 2026-12-20
 
 Feature release: bundled Scene presets and the Midnight Diner preset.

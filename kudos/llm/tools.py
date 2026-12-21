@@ -304,12 +304,17 @@ def tool_schemas() -> list[dict[str, Any]]:
             "function": {
                 "name": TOOL_TRIGGER_PERSONA,
                 "description": (
-                    "Give a persona the floor: they respond to the current moment "
-                    "and the scene continues from what they say. Every word a "
-                    "persona speaks must go through this tool - never write their "
-                    "lines yourself. Optionally include a direction (e.g. 'make an "
-                    "excuse and leave'). Only trigger active personas; the same "
-                    "persona can be triggered more than once."
+                    "Give a persona the floor: they react to the current moment "
+                    "from their own personality and agency, and the scene "
+                    "continues from what they say or do. Every word a persona "
+                    "speaks or action they take must go through this tool - never "
+                    "write their lines or actions yourself. Usually omit "
+                    "direction so the persona reacts freely. Only pass direction "
+                    "when the plot requires specific information or the story "
+                    "needs to influence a character in a particular way; never "
+                    "use it for ordinary conversation or interactive moments. "
+                    "Only trigger active personas; the same persona can be "
+                    "triggered more than once."
                 ),
                 "parameters": {
                     "type": "object",
@@ -321,8 +326,11 @@ def tool_schemas() -> list[dict[str, Any]]:
                         "direction": {
                             "type": "string",
                             "description": (
-                                "Optional direction for what the persona should "
-                                "say or do in this moment."
+                                "Optional and rarely used. Omit for normal "
+                                "interaction so the persona can react freely. Only "
+                                "provide it when the plot demands a specific beat "
+                                "or the story needs to nudge the character's "
+                                "course of action; never lines or choreography."
                             ),
                         },
                     },

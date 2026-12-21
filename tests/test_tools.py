@@ -240,6 +240,19 @@ def test_trigger_persona_ok():
     assert result.data["persona_id"] == "kevin"
 
 
+def test_trigger_persona_schema_discourages_needless_direction():
+    schemas = {s["function"]["name"]: s["function"] for s in tool_schemas()}
+    trigger = schemas[TOOL_TRIGGER_PERSONA]
+    assert trigger["parameters"]["required"] == ["persona_id"]
+    assert "direction" in trigger["parameters"]["properties"]
+    description = trigger["description"].lower()
+    assert "usually omit direction" in description
+    assert "never" in description and "ordinary conversation" in description
+    direction = trigger["parameters"]["properties"]["direction"]["description"]
+    assert "rarely used" in direction.lower()
+    assert "react freely" in direction.lower()
+
+
 def test_trigger_persona_missing_id():
     result = execute_tool(TOOL_TRIGGER_PERSONA, "{}")
     assert not result.ok

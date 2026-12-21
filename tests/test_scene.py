@@ -486,9 +486,10 @@ async def test_persona_prompt_and_context():
         "role": "user",
         "content": "[Narrator direction] make an excuse and leave",
     }
-    # No direction: a neutral default direction is used.
+    # No direction: the persona is explicitly left free to react.
     assert build_persona_messages(session, kevin, "")[-1]["content"] == (
-        "[Narrator direction] Continue the scene in character."
+        "[No direction given] React freely and naturally as your "
+        "character to what is happening."
     )
 
 
@@ -1077,7 +1078,7 @@ def test_prompt_guidance_for_persona_tools_and_narrator_non_duplication():
         "delete_entry",
         "sparingly",
         "Never mention tools",
-        "one to three short sentences",
+        "one to four sentences",
         SILENCE_MARKER,
     ):
         assert term in PERSONA_INSTRUCTIONS
@@ -1086,6 +1087,16 @@ def test_prompt_guidance_for_persona_tools_and_narrator_non_duplication():
         "do not duplicate what a persona just saved; use chat-level memories "
         "for shared world state."
     ) in NARRATOR_INSTRUCTIONS
+    # Direction is the exception, not the default; the Narrator must not
+    # puppeteer personas.
+    assert "Triggering a persona without `direction` is the default" in (
+        NARRATOR_INSTRUCTIONS
+    )
+    assert "Never write a persona's dialogue" in NARRATOR_INSTRUCTIONS
+    assert "Never add direction to ordinary conversation" in (
+        NARRATOR_INSTRUCTIONS
+    )
+    assert "react freely" in PERSONA_INSTRUCTIONS
     session = make_scene_session()
     kevin = session.persona_by_id("kevin")
     assert PERSONA_INSTRUCTIONS in build_persona_prompt(session, kevin)
