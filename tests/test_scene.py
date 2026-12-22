@@ -1389,3 +1389,26 @@ async def test_round_cap_ends_the_turn_with_a_toolless_complete():
     assert len(collector.of_type(TurnDone)) == 1
     # MAX_SCENE_ROUNDS tool rounds + the final toolless complete.
     assert len(client.calls) == 2 * MAX_SCENE_ROUNDS + 1
+
+async def test_scene_continue_turn_advances_without_user_message():
+    client = FakeClient()
+    client.queue_stream([ContentDelta("The room settles into silence.")])
+    session = make_scene_session()
+    session.messages = [
+        Message("user", "Start the scene."),
+        Message("assistant", "Kevin looks up."),
+    ]
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.continue_turn(collector)
+
+    assert reply == "The room settles into silence."
+    assert [message.role for message in session.messages] == [
+        "user",
+        "assistant",
+        "assistant",
+    ]
+    system = client.calls[0]["messages"][0]["content"]
+    assert "gone quiet" in system
+    assert "trigger_persona" in system

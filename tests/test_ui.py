@@ -880,6 +880,105 @@ async def test_settings_compaction_fields_save_and_validate(app, monkeypatch):
         assert saved[-1].compaction_window == 3
 
 
+async def test_settings_auto_continue_fields_save_and_validate(app, monkeypatch):
+    import kudos.ui.app as app_module
+    from kudos.config import Settings
+    from kudos.ui.screens.settings_screen import SettingsScreen
+    from textual.widgets import Input, Switch
+
+    saved: list = []
+    monkeypatch.setattr(app_module, "save_settings", lambda s: saved.append(s))
+    app.settings = Settings(theme="textual-light")
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        assert app.screen.query_one("#auto-continue", Switch).value is False
+        assert app.screen.query_one("#auto-continue-delay", Input).value == "30"
+        app.screen.query_one("#auto-continue", Switch).value = True
+        app.screen.query_one("#auto-continue-delay", Input).value = "12.5"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert saved[-1].auto_continue is True
+        assert saved[-1].auto_continue_delay == 12.5
+
+        # Invalid delay keeps the previous value.
+        app.screen.query_one("#auto-continue-delay", Input).value = "zero"
+        await pilot.click("#save-btn")
+        await pilot.pause()
+        assert saved[-1].auto_continue_delay == 12.5
+
+
+async def test_auto_continue_triggers_after_silence_when_enabled(app):
+    from kudos.config import Settings
+
+    app.settings = Settings(auto_continue=True, auto_continue_delay=0.1)
+    session = ChatSession(title="Idle chat", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream([ContentDelta("First reply.")])
+    client.queue_stream([ContentDelta("Continuing on my own.")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Hello")
+        await pilot.press("ctrl+enter")
+        for _ in range(100):
+            await asyncio.sleep(0.01)
+            await pilot.pause()
+            if (
+                not app.screen._generating
+                and len(session.messages) >= 3
+            ):
+                break
+        app.screen._cancel_auto_continue()
+        assert not app.screen._generating
+        assert len(client.calls) >= 2
+        assert [m.role for m in session.messages][:3] == [
+            "user",
+            "assistant",
+            "assistant",
+        ]
+        assert session.messages[-1].content == "Continuing on my own."
+        assert "gone quiet" in client.calls[1]["messages"][0]["content"]
+
+
+async def test_auto_continue_off_by_default_and_cancelled_by_typing(app):
+    from kudos.config import Settings
+
+    app.settings = Settings(auto_continue=False)
+    session = ChatSession(title="Quiet chat", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Only reply.")])
+    client.queue_stream([ContentDelta("Second reply.")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine))
+        await pilot.pause()
+        app.screen.query_one("#user-input").insert("Hello")
+        await pilot.press("ctrl+enter")
+        assert await wait_until(
+            lambda: not app.screen._generating and len(client.calls) == 1, pilot
+        )
+        await asyncio.sleep(0.08)
+        await pilot.pause()
+        assert len(client.calls) == 1
+
+        # With auto-continue enabled, typing in the input cancels the
+        # pending continuation for the turn that just finished.
+        app.settings = Settings(auto_continue=True, auto_continue_delay=0.2)
+        app.screen.query_one("#user-input").insert("Next")
+        await pilot.press("ctrl+enter")
+        assert await wait_until(
+            lambda: not app.screen._generating and len(client.calls) == 2, pilot
+        )
+        app.screen.query_one("#user-input").insert("Still writing")
+        await asyncio.sleep(0.25)
+        await pilot.pause()
+        assert len(client.calls) == 2
+
+
 async def test_start_chat_passes_compaction_settings_to_engine(app):
     from kudos.config import Settings
     from kudos.ui.screens.chat_screen import ChatScreen

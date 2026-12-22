@@ -3,6 +3,27 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v2.1.0 — 2026-12-22
+
+Feature release: optional idle auto-continue and a Scene butt-in regression fix.
+
+- Added optional **auto-continue**: off by default, configured in **Settings**
+  with an enable switch and a delay in seconds (default `30`). After a
+  completed turn, if the user stays silent for the delay, KUDOS runs another
+  turn on its own (Assistant in 1:1 chats, Narrator in Scene chats) via the new
+  UI-free `ChatEngine.continue_turn()`, which injects an ephemeral continuation
+  instruction into the system prompt without adding a fake user message to the
+  transcript. Typing, sending, Stop, errors/interrupts, rewind/fork, leaving,
+  or unmounting cancels the pending timer.
+- Fixed Scene butt-ins while generating: the chat-screen Send button is no
+  longer disabled during a Scene turn; it is relabeled **Queue** and clicking
+  it queues the message for the Narrator's next round (matching `Ctrl+Enter`).
+  1:1 chats still disable Send while generating.
+- Added config validation for `auto_continue` / `auto_continue_delay`, Settings
+  UI tests, engine continuation tests (1:1 and Scene), auto-continue timer
+  tests, and a click-driven Scene butt-in test.
+- Plan: [meta/plans/2026-12-22_v2.1.0-auto-continue-and-scene-butt-in.md](plans/2026-12-22_v2.1.0-auto-continue-and-scene-butt-in.md)
+
 ## v2.0.0 — 2026-12-21
 
 Major release: automated Linux/Windows builds, README overhaul, MIT license,

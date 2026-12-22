@@ -795,9 +795,13 @@ async def test_scene_butt_in_is_queued_and_delivered(app):
         await pilot.pause()
         assert app.screen._generating
 
-        # Butt in while generation runs: shown immediately, queued in engine.
+        # Butt in while generation runs: the Send button stays clickable
+        # (as "Queue") and the message is shown immediately, queued in engine.
+        send_button = app.screen.query_one("#send-btn", Button)
+        assert not send_button.disabled
+        assert str(send_button.label) == "Queue"
         app.screen.query_one("#user-input").insert("Actually, freeze.")
-        await pilot.press("ctrl+enter")
+        await pilot.click("#send-btn")
         await pilot.pause()
         assert engine.has_queued_messages
         assert app.screen.query_one("#user-input").text == ""
