@@ -15,6 +15,7 @@ from textual.widgets import Button, Collapsible, Footer, Header, Input, Markdown
 from textual.worker import Worker
 
 from kudos import paths
+from kudos.config import parse_auto_continue_delay
 from kudos.core.engine import ChatEngine, EngineEvent, create_engine
 from kudos.core.scene import SILENCE_MARKER, SceneEngine
 from kudos.core.session import ChatSession, Message, ToolEvent, transcript_entries
@@ -217,6 +218,7 @@ class ChatScreen(Screen):
         self._initial_input = initial_input
         self._worker: Worker | None = None
         self._generating = False
+        self._auto_continue_timer = None
         # Streaming state for the current tool-round.
         self._content_buf = ""
         self._reasoning_buf = ""
@@ -264,6 +266,7 @@ class ChatScreen(Screen):
         self._sync_rewind_button()
 
     async def on_unmount(self) -> None:
+        self._cancel_auto_continue()
         await self.engine.client.aclose()
 
     async def _render_history(self) -> None:
@@ -434,6 +437,7 @@ class ChatScreen(Screen):
         text = input_widget.text.strip()
         if not text:
             return
+        self._cancel_auto_continue()
         if self._generating:
             if isinstance(self.engine, SceneEngine):
                 # Butt in: the queued message is shown immediately and
@@ -458,8 +462,10 @@ class ChatScreen(Screen):
 
     @work(exclusive=True)
     async def run_turn(self, text: str) -> None:
+        completed = False
         try:
             await self.engine.send(text, self._on_event)
+            completed = True
         except asyncio.CancelledError:
             await self._handle_interrupt()
             raise
@@ -468,7 +474,23 @@ class ChatScreen(Screen):
         except Exception as error:  # pragma: no cover - unexpected engine faults
             await self._add_system_message(f"Unexpected error: {error}")
         finally:
-            self._end_turn()
+            self._end_turn(schedule_auto_continue=completed)
+
+    @work(exclusive=True)
+    async def run_auto_continue(self) -> None:
+        completed = False
+        try:
+            await self.engine.continue_turn(self._on_event)
+            completed = True
+        except asyncio.CancelledError:
+            await self._handle_interrupt()
+            raise
+        except LLMError as error:
+            await self._add_system_message(f"Error: {error}")
+        except Exception as error:  # pragma: no cover - unexpected engine faults
+            await self._add_system_message(f"Unexpected error: {error}")
+        finally:
+            self._end_turn(schedule_auto_continue=completed)
 
     async def _on_event(self, event: EngineEvent) -> None:
         if isinstance(event, ReasoningDelta | ContentDelta):
@@ -573,6 +595,7 @@ class ChatScreen(Screen):
     # -- interruption and completion -------------------------------------------
 
     async def _handle_interrupt(self) -> None:
+        self._cancel_auto_continue()
         # The engine truncated the session; keep the UI in sync.
         if self._content_box is not None:
             await self._content_box.remove()
@@ -589,7 +612,7 @@ class ChatScreen(Screen):
         self._pending_text = ""
         await self._add_system_message("Generation interrupted.")
 
-    def _end_turn(self) -> None:
+    def _end_turn(self, *, schedule_auto_continue: bool = True) -> None:
         self._pending_text = ""
         self._reset_round()
         self._user_md = None
@@ -597,6 +620,50 @@ class ChatScreen(Screen):
         self._set_generating(False)
         # Keep the conversation safe on disk even if the user forgets to save.
         self._save_chat(silent=True)
+        if schedule_auto_continue:
+            self._schedule_auto_continue()
+
+    # -- auto-continue ----------------------------------------------------------
+
+    def _auto_continue_enabled(self) -> bool:
+        settings = getattr(self.app, "settings", None)
+        return bool(getattr(settings, "auto_continue", False))
+
+    def _cancel_auto_continue(self) -> None:
+        timer = self._auto_continue_timer
+        self._auto_continue_timer = None
+        if timer is not None:
+            timer.stop()
+
+    def _schedule_auto_continue(self) -> None:
+        self._cancel_auto_continue()
+        if self._generating or not self._auto_continue_enabled():
+            return
+        delay = parse_auto_continue_delay(
+            getattr(self.app.settings, "auto_continue_delay", 30.0)
+        )
+        self._auto_continue_timer = self.set_timer(
+            delay, self._trigger_auto_continue
+        )
+
+    async def _trigger_auto_continue(self) -> None:
+        self._auto_continue_timer = None
+        if self._generating or not self._auto_continue_enabled():
+            return
+        if self.app.screen is not self:
+            return
+        input_widget = self.query_one("#user-input", TextArea)
+        if input_widget.text.strip():
+            return
+        if not self.session.messages:
+            return
+        self._set_generating(True)
+        self._set_activity(None, "continuing")
+        self._worker = self.run_auto_continue()
+
+    def on_text_area_changed(self, event: TextArea.Changed) -> None:
+        if event.text_area.id == "user-input" and event.text_area.text.strip():
+            self._cancel_auto_continue()
 
     # -- activity indicator -----------------------------------------------------
 
@@ -628,7 +695,10 @@ class ChatScreen(Screen):
         # Single source of truth for the flag: the butt-in guard in
         # action_submit_prompt and the Stop button both rely on it.
         self._generating = generating
-        self.query_one("#send-btn", Button).disabled = generating
+        scene_butt_in = generating and isinstance(self.engine, SceneEngine)
+        send_button = self.query_one("#send-btn", Button)
+        send_button.disabled = generating and not scene_butt_in
+        send_button.label = "Queue" if scene_butt_in else "Send"
         self.query_one("#stop-btn", Button).disabled = not generating
         self._sync_rewind_button()
         if not generating:
@@ -641,6 +711,7 @@ class ChatScreen(Screen):
         )
 
     def action_stop_generation(self) -> None:
+        self._cancel_auto_continue()
         worker = self._worker
         if worker is None or worker.is_finished:
             return
@@ -674,6 +745,7 @@ class ChatScreen(Screen):
 
     async def apply_rewind(self, target_index: int) -> None:
         """Destructively rewind this chat and refresh the transcript."""
+        self._cancel_auto_continue()
         if self._generating:
             self.app.notify(
                 "Stop generation before rewinding.", severity="warning"
@@ -700,6 +772,7 @@ class ChatScreen(Screen):
 
     async def apply_fork(self, target_index: int) -> None:
         """Create a new chat from *target_index* and open it."""
+        self._cancel_auto_continue()
         if self._generating:
             self.app.notify(
                 "Stop generation before forking.", severity="warning"
@@ -739,6 +812,7 @@ class ChatScreen(Screen):
         )
 
     async def _leave_to_menu(self) -> None:
+        self._cancel_auto_continue()
         worker = self._worker
         if worker is not None and not worker.is_finished:
             worker.cancel()

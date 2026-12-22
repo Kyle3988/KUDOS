@@ -9,6 +9,7 @@ always be injected for tests.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -38,6 +39,9 @@ DEFAULT_MESSAGE_THRESHOLD = 35
 DEFAULT_COMPACTION_WINDOW = 6
 """Oldest messages summarized/compacted per pass when over the threshold."""
 
+DEFAULT_AUTO_CONTINUE_DELAY = 30.0
+"""Seconds of user silence before an automatic continuation turn (when enabled)."""
+
 
 def parse_message_threshold(value: object, default: int = DEFAULT_MESSAGE_THRESHOLD) -> int:
     """Parse a non-negative integer message threshold; invalid values fall back."""
@@ -59,6 +63,39 @@ def parse_compaction_window(value: object, default: int = DEFAULT_COMPACTION_WIN
     except (TypeError, ValueError):
         return default
     return parsed if parsed > 0 else default
+
+
+def parse_auto_continue_delay(
+    value: object, default: float = DEFAULT_AUTO_CONTINUE_DELAY
+) -> float:
+    """Parse a positive delay in seconds; invalid values fall back."""
+    if isinstance(value, bool):
+        return default
+    try:
+        parsed = float(str(value).strip())
+    except (TypeError, ValueError):
+        return default
+    if not math.isfinite(parsed) or parsed <= 0:
+        return default
+    return parsed
+
+
+def parse_bool(value: object, default: bool = False) -> bool:
+    """Parse a persisted boolean, accepting common string spellings."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        cleaned = value.strip().lower()
+        if cleaned in ("true", "1", "yes", "on"):
+            return True
+        if cleaned in ("false", "0", "no", "off", ""):
+            return False
+    return default
+
+
+def format_auto_continue_delay(delay: float) -> str:
+    """Render a delay without a trailing ``.0`` for whole seconds."""
+    return f"{delay:g}"
 
 
 @dataclass
@@ -104,6 +141,12 @@ class Settings:
     compaction_window: int = DEFAULT_COMPACTION_WINDOW
     """How many oldest messages one compaction pass summarizes."""
 
+    auto_continue: bool = False
+    """Automatically continue the chat after a period without user input."""
+
+    auto_continue_delay: float = DEFAULT_AUTO_CONTINUE_DELAY
+    """Seconds of user silence before an automatic continuation turn."""
+
     def normalized_endpoint(self) -> str:
         return self.endpoint.strip().rstrip("/")
 
@@ -133,6 +176,10 @@ class Settings:
             ),
             compaction_window=parse_compaction_window(
                 data.get("compaction_window", DEFAULT_COMPACTION_WINDOW)
+            ),
+            auto_continue=parse_bool(data.get("auto_continue"), False),
+            auto_continue_delay=parse_auto_continue_delay(
+                data.get("auto_continue_delay", DEFAULT_AUTO_CONTINUE_DELAY)
             ),
         )
 

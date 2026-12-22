@@ -491,3 +491,53 @@ async def test_short_history_sent_in_full():
     assert len(client.calls[0]["messages"]) == 2
 
 
+
+
+async def test_continue_turn_has_no_user_message_and_guides_model():
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Still here.")])
+    session = make_session()
+    session.messages = [Message("user", "Hi"), Message("assistant", "Hello.")]
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.continue_turn(collector)
+
+    assert reply == "Still here."
+    assert [m.role for m in session.messages] == ["user", "assistant", "assistant"]
+    assert session.messages[-1].content == "Still here."
+    assert collector.of_type(TurnDone)[0].reply == "Still here."
+    system = client.calls[0]["messages"][0]["content"]
+    assert "gone quiet" in system
+    # The continuation guidance is not persisted into the session prompt.
+    assert "gone quiet" not in session.system_prompt
+
+
+async def test_continue_turn_cancellation_rolls_back_partial_output():
+    class BlockingClient(FakeClient):
+        async def stream(self, messages, *, tools=None):
+            self.calls.append({"kind": "stream", "messages": list(messages), "tools": tools})
+            from kudos.llm.events import ToolCallDelta
+
+            yield ContentDelta("partial")
+            yield ToolCallDelta(
+                index=0,
+                call_id="c1",
+                name="list_entries",
+                arguments='{"kind": "memory"}',
+            )
+            await asyncio.sleep(0)
+            yield ContentDelta("never")
+
+    client = BlockingClient()
+    session = make_session()
+    session.messages = [Message("user", "Hi"), Message("assistant", "Hello.")]
+    engine = ChatEngine(client, session)
+
+    async def on_event(event):
+        if isinstance(event, ContentDelta):
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await engine.continue_turn(on_event)
+    assert [m.role for m in session.messages] == ["user", "assistant"]

@@ -22,6 +22,8 @@ def test_defaults():
     assert settings.theme == "kudos"
     assert settings.message_threshold == 35
     assert settings.compaction_window == 6
+    assert settings.auto_continue is False
+    assert settings.auto_continue_delay == 30.0
 
 
 def test_roundtrip(tmp_path):
@@ -34,6 +36,8 @@ def test_roundtrip(tmp_path):
         default_template="Rainy Rooftop",
         message_threshold=20,
         compaction_window=4,
+        auto_continue=True,
+        auto_continue_delay=12.5,
     )
     save_settings(settings, path)
     loaded = load_settings(path)
@@ -54,6 +58,8 @@ def test_newer_fields_default_when_absent():
     assert settings.default_template == "Kudos default"
     assert settings.message_threshold == 35
     assert settings.compaction_window == 6
+    assert settings.auto_continue is False
+    assert settings.auto_continue_delay == 30.0
 
 
 def test_legacy_default_prompt_name_maps_to_default_template():
@@ -116,6 +122,17 @@ def test_compaction_settings_defaults_and_validation():
     assert Settings.from_dict({"compaction_window": "bad"}).compaction_window == 6
     valid = Settings.from_dict({"message_threshold": "12", "compaction_window": "3"})
     assert (valid.message_threshold, valid.compaction_window) == (12, 3)
+
+
+def test_auto_continue_settings_validation():
+    valid = Settings.from_dict({"auto_continue": "true", "auto_continue_delay": "7.5"})
+    assert valid.auto_continue is True
+    assert valid.auto_continue_delay == 7.5
+    assert Settings.from_dict({"auto_continue": "false"}).auto_continue is False
+    assert Settings.from_dict({"auto_continue": "yes"}).auto_continue is True
+    assert Settings.from_dict({"auto_continue": 1}).auto_continue is False
+    for value in (0, -5, "abc", None, True, "inf"):
+        assert Settings.from_dict({"auto_continue_delay": value}).auto_continue_delay == 30.0
 
 
 def test_missing_file_falls_back_to_defaults(tmp_path):

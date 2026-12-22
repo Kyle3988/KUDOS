@@ -124,6 +124,8 @@ PERSONA_INSTRUCTIONS = (
     f"not want to comment on the moment, reply with exactly {SILENCE_MARKER}."
 )
 
+SCENE_CONTINUATION_INSTRUCTION = """The user has gone quiet. Continue the scene on your own initiative: let a moment pass, advance events, and give active personas room to act or speak via trigger_persona as the moment needs. Never speak, think, feel, choose, or act for the user, and do not force the user to respond."""
+
 INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
 {facts}
 React to an interruption in-world: the user stepped into the scene and
@@ -287,11 +289,16 @@ class SceneEngine(ChatEngine):
     def stop_requested(self) -> bool:
         return self._stop_requested
 
+    CONTINUATION_INSTRUCTION = SCENE_CONTINUATION_INSTRUCTION
+
     # -- context ---------------------------------------------------------------
 
     def _system_prompt(self) -> str:
         """The Narrator's system prompt: scene direction + cast + rules."""
-        return build_narrator_prompt(self.session)
+        prompt = build_narrator_prompt(self.session)
+        if self._continuation_prompt:
+            prompt = f"{prompt}\n\n{self._continuation_prompt}"
+        return prompt
 
     # -- scene turn loop --------------------------------------------------------
 

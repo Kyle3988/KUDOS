@@ -63,6 +63,8 @@ SUMMARY_TITLE = "Conversation summary"
 # Safety bound on consecutive tool-call rounds within one turn.
 MAX_TOOL_ROUNDS = 4
 
+CONTINUATION_INSTRUCTION = """The user has gone quiet. Continue the conversation on your own initiative: advance the topic, add a thought, or move the moment forward naturally. Never speak or act for the user, and do not force a reply with a direct question."""
+
 SUMMARY_INSTRUCTION = """Compress the older conversation below into durable long-term memory.
 Keep only facts, preferences, decisions, relationships, and important story state.
 Use no more than {limit} concise sentences. Do not add facts.
@@ -128,6 +130,8 @@ class ChatEngine:
         self.session = session
         self.message_threshold = parse_message_threshold(message_threshold)
         self.compaction_window = parse_compaction_window(compaction_window)
+        # Temporary system-prompt addendum used by continue_turn().
+        self._continuation_prompt: str | None = None
 
     async def send(self, user_input: str, on_event: EventCallback) -> str:
         """Run one full turn; returns the assistant's final reply."""
@@ -140,6 +144,27 @@ class ChatEngine:
             del self.session.messages[resume_index:]
             self.session.touch()
             raise
+
+    async def continue_turn(self, on_event: EventCallback) -> str:
+        """Run a turn without a user message (idle auto-continue).
+
+        An ephemeral instruction is added to the system prompt so the model
+        takes initiative on its own; nothing is persisted as a user message.
+        """
+        resume_index = len(self.session.messages)
+        previous = self._continuation_prompt
+        self._continuation_prompt = self.CONTINUATION_INSTRUCTION
+        try:
+            await self._maybe_summarize(on_event)
+            return await self._tool_loop(on_event)
+        except asyncio.CancelledError:
+            del self.session.messages[resume_index:]
+            self.session.touch()
+            raise
+        finally:
+            self._continuation_prompt = previous
+
+    CONTINUATION_INSTRUCTION = CONTINUATION_INSTRUCTION
 
     # -- turn loop ---------------------------------------------------------
 
@@ -262,6 +287,8 @@ class ChatEngine:
         )
         if memories:
             parts.append(memories)
+        if self._continuation_prompt:
+            parts.append(self._continuation_prompt)
         return "\n\n".join(parts)
 
     @staticmethod

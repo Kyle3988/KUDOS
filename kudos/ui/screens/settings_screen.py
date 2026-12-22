@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import replace
 
 from textual import work
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
+from textual.widgets import Button, Footer, Header, Input, Label, Select, Static, Switch
 
 from kudos.config import (
+    DEFAULT_AUTO_CONTINUE_DELAY,
     DEFAULT_COMPACTION_WINDOW,
     DEFAULT_MESSAGE_THRESHOLD,
     DEFAULT_PROMPT,
+    format_auto_continue_delay,
+    parse_auto_continue_delay,
     parse_compaction_window,
     parse_message_threshold,
 )
@@ -49,6 +53,17 @@ class SettingsScreen(Screen):
     }
     #default-template-select, #model-select {
         width: 100%;
+    }
+    #auto-continue-row {
+        width: 100%;
+        height: 3;
+    }
+    #auto-continue {
+        width: auto;
+        margin-right: 1;
+    }
+    #auto-continue-delay {
+        width: 1fr;
     }
     #model-row {
         width: 100%;
@@ -135,6 +150,19 @@ class SettingsScreen(Screen):
                     placeholder=str(DEFAULT_COMPACTION_WINDOW),
                     id="compaction-window",
                 )
+                yield Label("Auto-continue chat after inactivity (off by default)")
+                with Horizontal(id="auto-continue-row"):
+                    yield Switch(
+                        value=self.app.settings.auto_continue,
+                        id="auto-continue",
+                    )
+                    yield Input(
+                        value=format_auto_continue_delay(
+                            self.app.settings.auto_continue_delay
+                        ),
+                        placeholder=str(DEFAULT_AUTO_CONTINUE_DELAY),
+                        id="auto-continue-delay",
+                    )
             with Horizontal(id="settings-buttons"):
                 yield Button("Scene editor…", id="scene-editor-btn")
                 yield Button("Save", variant="success", id="save-btn")
@@ -173,6 +201,10 @@ class SettingsScreen(Screen):
         )
         self.query_one("#compaction-window", Input).value = str(
             self.app.settings.compaction_window
+        )
+        self.query_one("#auto-continue", Switch).value = self.app.settings.auto_continue
+        self.query_one("#auto-continue-delay", Input).value = (
+            format_auto_continue_delay(self.app.settings.auto_continue_delay)
         )
         self.query_one("#endpoint", Input).focus()
         self._initial_endpoint = self.query_one("#endpoint", Input).value.strip()
@@ -306,6 +338,20 @@ class SettingsScreen(Screen):
                     "Invalid compaction values were replaced with safe defaults.",
                     severity="warning",
                 )
+            raw_delay = self.query_one("#auto-continue-delay", Input).value.strip()
+            delay = parse_auto_continue_delay(
+                raw_delay, self.app.settings.auto_continue_delay
+            )
+            try:
+                parsed_delay = float(raw_delay)
+                valid_delay = math.isfinite(parsed_delay) and parsed_delay > 0
+            except ValueError:
+                valid_delay = False
+            if not valid_delay:
+                self.app.notify(
+                    "Invalid auto-continue delay; using the previous value.",
+                    severity="warning",
+                )
             settings = replace(
                 self.app.settings,
                 endpoint=self.query_one("#endpoint", Input).value.strip(),
@@ -314,6 +360,8 @@ class SettingsScreen(Screen):
                 message_threshold=threshold,
                 compaction_window=window,
                 default_template=template_value,
+                auto_continue=self.query_one("#auto-continue", Switch).value,
+                auto_continue_delay=delay,
             )
             if not settings.endpoint or not settings.model:
                 self.app.notify("Endpoint and model are required.", severity="error")

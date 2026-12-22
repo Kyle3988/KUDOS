@@ -44,8 +44,10 @@ people instead of one assistant wearing hats.
   default**, or make your own template in **Settings > Scene editor**.
 - **Scene mode** adds a Narrator and a cast — try **Midnight Diner** or
   **Dungeon Master** (which starts with an empty cast and builds it as
-  characters appear). The Narrator can also invent new personas mid-scene and
-  bring them in:
+  characters appear). While a Scene is generating, you can still butt in:
+  **Send** becomes **Queue** (or press `Ctrl+Enter`) and your message is shown
+  immediately, then delivered to the Narrator on the next round. The Narrator
+  can also invent new personas mid-scene and bring them in:
 
 ![The Narrator creating a new persona mid-scene](screenshots/DynamicCharacterCreationExample.png)
 
@@ -89,6 +91,11 @@ reveal them, then click a block to expand it:
   in the input for editing.
 - **Interruptible generation** — stop mid-stream; the session rolls back
   cleanly and your typed text is restored.
+- **Optional auto-continue** — off by default. When enabled in **Settings**,
+  KUDOS takes another turn on its own (Assistant in 1:1 chats, Narrator in
+  Scene chats) after a configurable number of idle seconds. Typing or sending
+  a message, pressing Stop, or leaving the chat cancels the pending timer, and
+  the continuation adds no fake user message to the transcript.
 
 ## Run it (no Python required)
 
@@ -218,6 +225,7 @@ edit a template later.
 | **Scene editor…** | Edits the template library: name, 1:1/Scene mode, system/scene prompt, and starting cast. Bundled presets are read-only; duplicate one to edit it. Changes apply to chats started afterwards. |
 | **Message threshold for context compaction** | Active-message count above which KUDOS summarizes older messages into a memory in the background (default `35`). `0` disables automatic compaction. |
 | **Compaction window** | How many of the oldest messages are folded into one summary per pass (default `6`). |
+| **Auto-continue chat after inactivity** | Off by default. When switched on, starts a new Assistant/Narrator turn after the configured number of idle seconds without user input (default `30`). Useful for letting a Scene or roleplay keep moving; any typed input, Send, Stop, or leaving the chat cancels the pending timer. |
 | **Theme** | Color scheme. Pick one from the Textual command palette; the choice is remembered in `settings.json`. |
 
 If a model acts strangely after you change the endpoint or model, check this
@@ -228,7 +236,7 @@ driven by the selected model.
 
 | Key | Action |
 | --- | --- |
-| `Ctrl+Enter` | Send message |
+| `Ctrl+Enter` | Send message (queues a butt-in while a Scene is generating) |
 | `Ctrl+S` | Stop generation |
 | `Ctrl+Q` | Quit |
 | `Tab` | Move focus |
