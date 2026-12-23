@@ -22,6 +22,7 @@ from kudos.config import (
     DEFAULT_TEMPLATE,
     ScenePersona,
     Settings,
+    parse_bool,
     resolve_settings_path,
 )
 from kudos.core.presets import list_presets
@@ -45,6 +46,11 @@ class ChatTemplate:
     prompt: str = ""
     personas: list[ScenePersona] = field(default_factory=list)
     builtin: bool = False
+    ai_opens: bool = False
+    """When True, new chats start with the AI speaking first (see ``opening_prompt``)."""
+    opening_prompt: str = ""
+    """Predefined opening text. Empty (with ``ai_opens``) means the AI generates
+    its own opening; non-empty means this exact text is the first AI message."""
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,6 +58,8 @@ class ChatTemplate:
             "mode": self.mode,
             "prompt": self.prompt,
             "personas": [persona.to_dict() for persona in self.personas],
+            "ai_opens": self.ai_opens,
+            "opening_prompt": self.opening_prompt,
         }
 
     @classmethod
@@ -83,6 +91,8 @@ class ChatTemplate:
             prompt=str(data.get("prompt") or "").strip(),
             personas=personas,
             builtin=False,
+            ai_opens=parse_bool(data.get("ai_opens"), False),
+            opening_prompt=str(data.get("opening_prompt") or "").strip(),
         )
 
 
@@ -231,6 +241,8 @@ def save_template(
         prompt=prompt,
         personas=personas,
         builtin=False,
+        ai_opens=bool(template.ai_opens),
+        opening_prompt=template.opening_prompt.strip(),
     )
     remaining.append(saved)
     _write_user_templates(remaining, path)

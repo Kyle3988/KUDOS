@@ -1,5 +1,5 @@
 """Scene-mode UI tests: setup editor, speaker-attributed streaming, butt-ins,
-graceful stop, and reload rendering."""
+graceful stop, reload rendering, and the v2.2.0 AI-speaks-first opening."""
 
 from __future__ import annotations
 
@@ -7,9 +7,19 @@ import asyncio
 import json
 from typing import Any
 
-from textual.widgets import Button, Collapsible, Input, Markdown, Select, Static, TextArea
+from textual.widgets import (
+    Button,
+    Collapsible,
+    Input,
+    Markdown,
+    Select,
+    Static,
+    Switch,
+    TextArea,
+)
 
 from kudos.config import ScenePersona, Settings
+from kudos.core.engine import ChatEngine
 from kudos.core.scene import INTERRUPTION_FACT, SILENCE_MARKER, SceneEngine
 from kudos.core.session import MODE_CHAT, MODE_SCENE, ChatSession, Message, ToolCall
 from kudos.core.templates import (
@@ -411,9 +421,12 @@ async def test_settings_refreshes_templates_after_editor(app):
 async def test_scene_editor_layout_no_overlaps_or_dead_space(app):
     """v1.6.1 regression: rows fit their widgets, labels stay readable, and
     the prompt textarea absorbs leftover space instead of leaving a dead band
-    above the Save/Back row."""
+    above the Save/Back row. Since v2.2.0 the Opening section sits between
+    the prompt and the buttons, so the dead band is measured up to it."""
     app.settings = Settings()
-    async with app.run_test(size=(100, 30)) as pilot:
+    # Tall enough that the whole form (prompt + opening section) fits without
+    # scrolling, so the dead-band measurement is meaningful.
+    async with app.run_test(size=(100, 36)) as pilot:
         await pilot.click("#open-settings")
         assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
         await pilot.click("#scene-editor-btn")
@@ -456,7 +469,8 @@ async def test_scene_editor_layout_no_overlaps_or_dead_space(app):
         assert editor.query_one("#persona-list").region.height == 2
 
         # No dead band: in 1:1 mode the prompt expands to sit right above the
-        # button row (at most the 1-line margin between them).
+        # opening section, and the opening switch row right above the button
+        # row (at most the 1-line margins between them).
         editor.query_one("#scene-mode-select", Select).value = MODE_CHAT
         await pilot.pause()
         # Hiding the cast section re-lays out the form on the app's refresh
@@ -469,9 +483,12 @@ async def test_scene_editor_layout_no_overlaps_or_dead_space(app):
                 break
             previous = region
         prompt_region = editor.query_one("#scene-editor-prompt").region
+        label_region = editor.query_one("#opening-section Label").region
+        opening_region = editor.query_one("#opening-row").region
         buttons_region = editor.query_one("#scene-editor-buttons").region
         assert prompt_region.height >= 5
-        assert 0 <= buttons_region.y - (prompt_region.y + prompt_region.height) <= 1
+        assert 0 <= label_region.y - (prompt_region.y + prompt_region.height) <= 1
+        assert 0 <= buttons_region.y - (opening_region.y + opening_region.height) <= 1
 
 
 # -- setup follows the selected template ------------------------------------------
@@ -1024,3 +1041,289 @@ async def test_scene_activity_indicator_uses_narrator_and_persona_names(app):
         screen._clear_activity()
         assert not indicator.display
         assert str(indicator.render()) == ""
+
+# -- AI speaks first (v2.2.0 opening) ------------------------------------------------
+
+
+async def test_scene_editor_opening_section_toggles_saves_and_duplicates(app):
+    """The Opening section shows in both modes, hides its field while the
+    toggle is off, persists with the template, and survives duplication.
+    Bundled presets keep the controls read-only."""
+    app.settings = Settings()
+    async with app.run_test() as pilot:
+        await pilot.click("#open-settings")
+        assert await wait_until(lambda: isinstance(app.screen, SettingsScreen), pilot)
+        await pilot.click("#scene-editor-btn")
+        assert await wait_until(lambda: isinstance(app.screen, SceneEditorScreen), pilot)
+        editor = app.screen
+
+        # Bundled presets are read-only, including the new controls.
+        assert editor.query_one("#opening-enabled", Switch).disabled
+        assert editor.query_one("#opening-prompt", TextArea).read_only
+        assert not editor.query_one("#opening-prompt", TextArea).display
+
+        await pilot.click("#template-new-btn")
+        await pilot.pause()
+        switch = editor.query_one("#opening-enabled", Switch)
+        prompt_area = editor.query_one("#opening-prompt", TextArea)
+        assert not switch.disabled
+        assert switch.value is False
+        # The field hides while the toggle is off - in 1:1 mode...
+        assert not prompt_area.display
+        # ...and the section is available in Scene mode too.
+        editor.query_one("#scene-mode-select", Select).value = MODE_SCENE
+        await pilot.pause()
+        assert editor.query_one("#persona-section").display
+        assert not prompt_area.display
+        # Toggling the switch on reveals the field.
+        switch.value = True
+        await pilot.pause()
+        assert prompt_area.display
+
+        editor.query_one("#template-name", Input).value = "Rainy Welcome"
+        prompt_area.load_text("  The rain begins.  ")
+        await pilot.click("#scene-save-btn")
+        await pilot.pause()
+        saved = template_by_name("Rainy Welcome")
+        assert saved is not None and not saved.builtin
+        assert saved.ai_opens is True
+        assert saved.opening_prompt == "The rain begins."
+        # Reloading the saved template restores both controls.
+        editor.query_one("#template-select", Select).value = "Rainy Welcome"
+        await pilot.pause()
+        assert editor.query_one("#opening-enabled", Switch).value is True
+        assert "The rain begins." in editor.query_one(
+            "#opening-prompt", TextArea
+        ).text
+        assert editor.query_one("#opening-prompt", TextArea).display
+        # Toggling off hides the field again; on reveals it.
+        editor.query_one("#opening-enabled", Switch).value = False
+        await pilot.pause()
+        assert not editor.query_one("#opening-prompt", TextArea).display
+        editor.query_one("#opening-enabled", Switch).value = True
+        await pilot.pause()
+        assert editor.query_one("#opening-prompt", TextArea).display
+
+        # Duplicating carries the opening fields into the copy.
+        await pilot.click("#template-duplicate-btn")
+        await pilot.pause()
+        assert editor.query_one("#template-name", Input).value == "Rainy Welcome copy"
+        assert editor.query_one("#opening-enabled", Switch).value is True
+        assert "The rain begins." in editor.query_one(
+            "#opening-prompt", TextArea
+        ).text
+
+
+async def test_setup_starts_chat_with_verbatim_opening(app, monkeypatch):
+    """Toggle on + non-empty field: the text is the first AI message
+    verbatim, with no LLM call."""
+    import kudos.ui.screens.setup_screen as setup_module
+
+    save_template(
+        ChatTemplate(
+            name="Greeter",
+            mode=MODE_CHAT,
+            prompt="You are Kudos, a warm companion.",
+            ai_opens=True,
+            opening_prompt="Good evening! I saved you a seat by the window.",
+        )
+    )
+    client = FakeClient()
+    monkeypatch.setattr(
+        setup_module, "OpenAICompatibleClient", lambda *args, **kwargs: client
+    )
+    app.settings = Settings(default_template="Greeter")
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        preview = str(app.screen.query_one("#template-preview", Static).render())
+        assert "Opening: predefined text" in preview
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        screen = app.screen
+        # The opening is the first message, verbatim, from the assistant.
+        assert len(screen.session.messages) == 1
+        assert screen.session.messages[0].role == "assistant"
+        assert screen.session.messages[0].content == (
+            "Good evening! I saved you a seat by the window."
+        )
+        # No LLM call was made for the opener.
+        assert client.calls == []
+        # It renders as the assistant's message box and the chat is idle.
+        layout = transcript_layout(screen)
+        assert any("Good evening!" in entry for entry in layout)
+        assert not screen._generating
+
+
+async def test_setup_starts_scene_chat_with_generated_opening(app, monkeypatch):
+    """Toggle on + empty field: the Narrator generates the opening itself."""
+    import kudos.ui.screens.setup_screen as setup_module
+
+    save_template(
+        ChatTemplate(
+            name="Open Stage",
+            mode=MODE_SCENE,
+            prompt="A rooftop party in the rain.",
+            ai_opens=True,
+        )
+    )
+    client = FakeClient()
+    client.queue_stream([ContentDelta("The rain begins to fall over the party.")])
+    monkeypatch.setattr(
+        setup_module, "OpenAICompatibleClient", lambda *args, **kwargs: client
+    )
+    app.settings = Settings(default_template="Open Stage")
+    async with app.run_test() as pilot:
+        await pilot.click("#new-chat")
+        assert isinstance(app.screen, SetupScreen)
+        preview = str(app.screen.query_one("#template-preview", Static).render())
+        assert "Opening: AI-generated" in preview
+        app.screen.query_one("#endpoint", Input).value = "http://localhost:9999/v1"
+        app.screen.query_one("#model", Input).value = "test-model"
+        await pilot.click("#start-btn")
+        assert await wait_until(lambda: isinstance(app.screen, ChatScreen), pilot)
+        screen = app.screen
+        assert isinstance(screen.engine, SceneEngine)
+        done = await wait_until(
+            lambda: not screen._generating
+            and screen.session.messages
+            and screen.session.messages[-1].role == "assistant",
+            pilot,
+        )
+        assert done, "generated opening did not finish"
+        # The AI spoke first: no user message anywhere.
+        assert [m.role for m in screen.session.messages] == ["assistant"]
+        assert screen.session.messages[0].content == (
+            "The rain begins to fall over the party."
+        )
+        # The opening instruction guided the model (ephemerally)...
+        system = client.calls[0]["messages"][0]["content"]
+        assert "scene has just begun" in system
+        # ...the scene itself comes from the template.
+        assert screen.session.scene_prompt == "A rooftop party in the rain."
+        # The narration renders as the Narrator's box.
+        layout = transcript_layout(screen)
+        assert any("The rain begins" in entry for entry in layout)
+
+
+async def test_chat_opens_itself_when_auto_open(app):
+    """auto_open runs the opening turn on mount for a brand-new 1:1 chat."""
+    session = ChatSession(title="Opening chat", system_prompt="You are Kudos.")
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Good evening! What shall we do?")])
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine, auto_open=True))
+        done = await wait_until(
+            lambda: not app.screen._generating and len(session.messages) == 1, pilot
+        )
+        assert done, "opening turn did not finish"
+        assert session.messages[0].role == "assistant"
+        assert session.messages[0].content == "Good evening! What shall we do?"
+        assert "has just begun" in client.calls[0]["messages"][0]["content"]
+        # Rendered as the Assistant's box; no user message on screen.
+        titles = [
+            str(widget.render())
+            for widget in app.screen.query(".assistant-box .speaker-title")
+        ]
+        assert titles == ["Assistant"]
+        layout = transcript_layout(app.screen)
+        assert any("Good evening!" in entry for entry in layout)
+        assert not app.screen.query(".user-msg")
+
+
+async def test_opening_never_reruns_when_session_already_has_messages(app):
+    """Resumed/forked chats never re-trigger the opening: the mount trigger
+    only fires for an empty session."""
+    session = ChatSession(title="Resumed", system_prompt="You are Kudos.")
+    session.messages = [Message("user", "Hi"), Message("assistant", "Hello.")]
+    client = FakeClient()
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine, auto_open=True))
+        await pilot.pause()
+        assert not app.screen._generating
+        assert client.calls == []
+        assert len(session.messages) == 2
+
+
+async def test_opening_interrupted_in_chat_rolls_back_to_empty(app):
+    """Stop during a generated 1:1 opening: the engine rolls the session
+    back to empty, the partial block is dropped, and the user takes the
+    floor."""
+    session = ChatSession(title="Opening interrupted", system_prompt="You are Kudos.")
+    client = FakeClient()
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_stream(messages, *, tools=None):
+        client.calls.append(
+            {"kind": "stream", "messages": list(messages), "tools": tools}
+        )
+        started.set()
+        yield ContentDelta("partial ")
+        await release.wait()  # never set before we interrupt
+
+    client.stream = slow_stream  # type: ignore[method-assign]
+    engine = ChatEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine, auto_open=True))
+        await asyncio.wait_for(started.wait(), timeout=5)
+        await pilot.pause()
+        assert app.screen._generating
+        # The Stop button is live during the opening.
+        assert not app.screen.query_one("#stop-btn").disabled
+
+        await pilot.press("ctrl+s")  # stop the opening
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done
+
+        # The engine rolled the session back to empty: nothing persisted.
+        assert session.messages == []
+        # The UI reports the interruption; the partial block is gone.
+        system_texts = [
+            str(getattr(w, "_markdown", ""))
+            for w in app.screen.query("#chat-container Markdown")
+        ]
+        assert any("interrupted" in t.lower() for t in system_texts)
+        assert not app.screen.query(".assistant-box")
+
+
+async def test_scene_opening_stop_keeps_partial_and_records_fact(app):
+    """Stop during a generated Scene opening is the graceful in-world stop:
+    partial output kept, interruption fact recorded, and butt-ins stay
+    available (Send shows Queue) while the opening runs."""
+    session = make_scene_session()
+    client = GatedClient()
+    client.queue_stream(
+        [ContentDelta("The stage is set."), ContentDelta(" and waits.")]
+    )
+    engine = SceneEngine(client, session)
+
+    async with app.run_test() as pilot:
+        app.push_screen(ChatScreen(session, engine, auto_open=True))
+        assert await wait_until(lambda: client.started.is_set(), pilot)
+        await pilot.pause()
+        assert app.screen._generating
+        assert not app.screen.query_one("#stop-btn").disabled
+        # Butt-in stays available during the opening, like any Scene turn.
+        send_button = app.screen.query_one("#send-btn", Button)
+        assert not send_button.disabled
+        assert str(send_button.label) == "Queue"
+
+        await pilot.press("ctrl+s")
+        # The engine is blocked mid-stream; the stop takes effect at the
+        # next event boundary, so release the gate to let it continue.
+        client.gate.set()
+        done = await wait_until(lambda: not app.screen._generating, pilot)
+        assert done, "scene opening did not finish after Stop"
+
+        # Graceful: no rollback, partial output kept, fact recorded.
+        assert [m.role for m in session.messages] == ["assistant"]
+        assert session.messages[0].content == "The stage is set."
+        assert session.interruption_facts == [INTERRUPTION_FACT]

@@ -105,6 +105,77 @@ def test_save_list_and_roundtrip_scene_template(tmp_path):
         assert path.exists()
 
 
+def test_opening_fields_roundtrip_and_defaults(tmp_path):
+    """v2.2.0: ai_opens/opening_prompt default to off/empty and round-trip
+    through templates.json (the opening text is stripped on save)."""
+    path = tmp_path / "templates.json"
+    plain = save_template(ChatTemplate(name="Plain", prompt="Hi."), path=path)
+    assert plain.ai_opens is False
+    assert plain.opening_prompt == ""
+
+    opener = save_template(
+        ChatTemplate(
+            name="Opener",
+            mode=MODE_SCENE,
+            prompt="  A rainy rooftop.  ",
+            ai_opens=True,
+            opening_prompt="  The rain begins.  ",
+        ),
+        path=path,
+    )
+    assert opener.ai_opens is True
+    assert opener.opening_prompt == "The rain begins."
+    assert opener.prompt == "A rainy rooftop."
+    loaded = template_by_name("Opener", path)
+    assert loaded == opener
+    data = json.loads(path.read_text(encoding="utf-8"))
+    entry = next(t for t in data["templates"] if t["name"] == "Opener")
+    assert entry["ai_opens"] is True
+    assert entry["opening_prompt"] == "The rain begins."
+    # Bundled presets keep the feature off.
+    assert all(
+        not template.ai_opens and not template.opening_prompt
+        for template in builtin_templates()
+    )
+
+
+def test_templates_without_opening_keys_load_with_feature_off(tmp_path):
+    """v2.2.0: pre-opening templates.json files (and malformed opening
+    values) parse defensively - the feature simply stays off."""
+    path = tmp_path / "templates.json"
+    path.write_text(
+        json.dumps(
+            {
+                "templates": [
+                    {"name": "Old", "mode": "chat", "prompt": "Hi.", "personas": []},
+                    {
+                        "name": "Weird",
+                        "mode": "chat",
+                        "prompt": "Hi.",
+                        "ai_opens": "not a boolean",
+                        "opening_prompt": None,
+                    },
+                    {
+                        "name": "Truthy",
+                        "mode": "chat",
+                        "prompt": "Hi.",
+                        "ai_opens": "yes",
+                        "opening_prompt": "  Hello there.  ",
+                    },
+                ]
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = {t.name: t for t in list_user_templates(path)}
+    assert loaded["Old"].ai_opens is False
+    assert loaded["Old"].opening_prompt == ""
+    assert loaded["Weird"].ai_opens is False  # unrecognized value -> default
+    assert loaded["Weird"].opening_prompt == ""
+    assert loaded["Truthy"].ai_opens is True
+    assert loaded["Truthy"].opening_prompt == "Hello there."
+
+
 def test_scene_template_may_have_empty_prompt(tmp_path):
     path = tmp_path / "templates.json"
     saved = save_template(

@@ -80,7 +80,8 @@ reveal them, then click a block to expand it:
   background turn summarizes older messages into a titled memory so context
   stays small.
 - **Named templates** — one library for New Chat. Each template stores a name,
-  mode, prompt, and (for Scene) a starting cast. Manage them in **Settings >
+  mode, prompt, (for Scene) a starting cast, and the optional AI-speaks-first
+  opening. Manage them in **Settings >
   Scene editor**; bundled presets (Kudos default, Dungeon Master, Midnight
   Diner, Spaceship AI, Potato Consultant) are read-only and can be duplicated.
 - **Saved chats** — every conversation is JSON on disk, with atomic writes, an
@@ -96,6 +97,13 @@ reveal them, then click a block to expand it:
   Scene chats) after a configurable number of idle seconds. Typing or sending
   a message, pressing Stop, or leaving the chat cancels the pending timer, and
   the continuation adds no fake user message to the transcript.
+- **AI speaks first** — off by default per template. Enable **AI speaks first**
+  in **Settings > Scene editor**: leave the opening field empty and the AI
+  writes its own greeting (Assistant in 1:1 chats, Narrator setting the stage in
+  Scene chats), or type text and it becomes the first AI message verbatim, with
+  no generation. The opening is a normal transcript message — it persists and is
+  rewindable. Stopping a generated opening mid-stream rolls the chat back to
+  empty, so you always take the floor.
 
 ## Run it (no Python required)
 
@@ -222,7 +230,7 @@ edit a template later.
 | **Endpoint** + **API key** | Which OpenAI-compatible server receives every request for chats opened after saving: replies, tool-loop follow-ups, persona turns, and background memory summaries. |
 | **Model** | The model id requested for all of the above. KUDOS uses one model for Assistant/Narrator, personas, and memory summarization. **Refresh models** queries the endpoint; pick **Custom…** to type an id the server doesn't list. |
 | **Default template for new chats** | Preselects the template in **New chat**, which decides 1:1 vs Scene, the starting prompt, and (for Scene) the starting cast. It doesn't affect existing chats, and you can still pick a different template per chat. |
-| **Scene editor…** | Edits the template library: name, 1:1/Scene mode, system/scene prompt, and starting cast. Bundled presets are read-only; duplicate one to edit it. Changes apply to chats started afterwards. |
+| **Scene editor…** | Edits the template library: name, 1:1/Scene mode, system/scene prompt, starting cast, and the optional **AI speaks first** opening (empty field = AI-generated opening; text = that exact first AI message). Bundled presets are read-only; duplicate one to edit it. Changes apply to chats started afterwards. |
 | **Message threshold for context compaction** | Active-message count above which KUDOS summarizes older messages into a memory in the background (default `35`). `0` disables automatic compaction. |
 | **Compaction window** | How many of the oldest messages are folded into one summary per pass (default `6`). |
 | **Auto-continue chat after inactivity** | Off by default. When switched on, starts a new Assistant/Narrator turn after the configured number of idle seconds without user input (default `30`). Useful for letting a Scene or roleplay keep moving; any typed input, Send, Stop, or leaving the chat cancels the pending timer. |

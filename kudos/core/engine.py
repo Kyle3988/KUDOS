@@ -65,6 +65,8 @@ MAX_TOOL_ROUNDS = 4
 
 CONTINUATION_INSTRUCTION = """The user has gone quiet. Continue the conversation on your own initiative: advance the topic, add a thought, or move the moment forward naturally. Never speak or act for the user, and do not force a reply with a direct question."""
 
+OPENING_INSTRUCTION = """The conversation has just begun and the user has not said anything yet. Open it yourself: greet the user or set the scene naturally, and end by giving them the floor. Never speak, think, feel, choose, or act for the user."""
+
 SUMMARY_INSTRUCTION = """Compress the older conversation below into durable long-term memory.
 Keep only facts, preferences, decisions, relationships, and important story state.
 Use no more than {limit} concise sentences. Do not add facts.
@@ -151,9 +153,26 @@ class ChatEngine:
         An ephemeral instruction is added to the system prompt so the model
         takes initiative on its own; nothing is persisted as a user message.
         """
+        return await self._ephemeral_turn(self.CONTINUATION_INSTRUCTION, on_event)
+
+    async def opening_turn(self, on_event: EventCallback) -> str:
+        """Run the chat's opening turn without a user message (AI speaks first).
+
+        An ephemeral instruction tells the model to open the conversation on
+        its own initiative; nothing is persisted as a user message. A cancelled
+        opening rolls the session back to its pre-opening state, exactly like
+        an interrupted regular turn.
+        """
+        return await self._ephemeral_turn(self.OPENING_INSTRUCTION, on_event)
+
+    async def _ephemeral_turn(
+        self, instruction: str, on_event: EventCallback
+    ) -> str:
+        """Run one turn carrying *instruction* as an ephemeral system-prompt
+        addendum; no user message is stored and cancellation rolls back."""
         resume_index = len(self.session.messages)
         previous = self._continuation_prompt
-        self._continuation_prompt = self.CONTINUATION_INSTRUCTION
+        self._continuation_prompt = instruction
         try:
             await self._maybe_summarize(on_event)
             return await self._tool_loop(on_event)
@@ -165,6 +184,7 @@ class ChatEngine:
             self._continuation_prompt = previous
 
     CONTINUATION_INSTRUCTION = CONTINUATION_INSTRUCTION
+    OPENING_INSTRUCTION = OPENING_INSTRUCTION
 
     # -- turn loop ---------------------------------------------------------
 

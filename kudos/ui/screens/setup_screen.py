@@ -10,7 +10,7 @@ from textual.widgets import Button, Footer, Header, Input, Label, Select, Static
 
 from kudos.config import DEFAULT_PROMPT
 from kudos.core.engine import create_engine
-from kudos.core.session import MODE_SCENE, ChatSession
+from kudos.core.session import MODE_SCENE, ChatSession, Message
 from kudos.core.templates import ChatTemplate, list_templates
 from kudos.llm.client import LLMError, OpenAICompatibleClient
 from kudos.ui.screens.chat_screen import ChatScreen
@@ -158,6 +158,13 @@ class SetupScreen(Screen):
                     lines.append(line)
             else:
                 lines.append("Personas: (none yet - the Narrator can create them in the scene)")
+        if template.ai_opens:
+            lines.append("")
+            lines.append(
+                "Opening: predefined text (the first AI message)"
+                if template.opening_prompt.strip()
+                else "Opening: AI-generated"
+            )
         preview.update("\n".join(lines))
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -240,9 +247,19 @@ class SetupScreen(Screen):
             session = ChatSession(
                 title="New chat", system_prompt=prompt, preset_name=template.name
             )
+        # "AI speaks first": a non-empty opening is the first AI message
+        # verbatim (no LLM call); an empty one lets the AI generate its own
+        # opening turn when the chat screen mounts.
+        auto_open = False
+        if template.ai_opens:
+            opening = template.opening_prompt.strip()
+            if opening:
+                session.messages.append(Message("assistant", opening))
+            else:
+                auto_open = True
         client = OpenAICompatibleClient(endpoint, model, api_key)
         engine = create_engine(client, session, self.app.settings)
         # switch_screen replaces SetupScreen with ChatScreen in one transition.
         # (push_screen + pop_screen in the same frame would pop the ChatScreen
         # we just pushed, mounting and unmounting it before its Header settles.)
-        self.app.switch_screen(ChatScreen(session, engine))
+        self.app.switch_screen(ChatScreen(session, engine, auto_open=auto_open))

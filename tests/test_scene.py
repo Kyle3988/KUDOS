@@ -1412,3 +1412,24 @@ async def test_scene_continue_turn_advances_without_user_message():
     system = client.calls[0]["messages"][0]["content"]
     assert "gone quiet" in system
     assert "trigger_persona" in system
+
+
+async def test_scene_opening_turn_sets_stage_without_user_message():
+    """v2.2.0: the Narrator opens a brand-new Scene chat on its own."""
+    client = FakeClient()
+    client.queue_stream([ContentDelta("The rain drums on the rooftop above you.")])
+    session = make_scene_session()
+    engine = SceneEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.opening_turn(collector)
+
+    assert reply == "The rain drums on the rooftop above you."
+    # The narration is the first (and only) message; nothing user-side.
+    assert [message.role for message in session.messages] == ["assistant"]
+    assert session.messages[0].content == "The rain drums on the rooftop above you."
+    system = client.calls[0]["messages"][0]["content"]
+    assert "scene has just begun" in system
+    # The opening may still use the cast tools (create/trigger personas).
+    assert "create_persona" in system
+    assert "trigger_persona" in system

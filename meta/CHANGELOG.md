@@ -3,6 +3,32 @@
 All notable changes to KUDOS are documented here. Versions follow SemVer;
 each entry links to its dated plan file in `meta/plans/`.
 
+## v2.2.0 — 2026-12-23
+
+Feature release: an optional "AI speaks first" opening for new chats.
+
+- Added **AI speaks first**, off by default per template: the Scene editor's
+  new Opening section (both 1:1 and Scene modes) has an enable switch and an
+  opening field. With the field empty, a new chat starts with an AI-generated
+  opening turn (`ChatEngine.opening_turn()`, overridden by `SceneEngine` so
+  the Narrator can set the stage and create/trigger personas) via an ephemeral
+  system-prompt instruction and no fake user message. With the field filled,
+  that exact text becomes the first AI message verbatim, with no LLM call.
+- The opening runs once at chat start only (resumed and forked chats never
+  re-trigger it), persists like any message, and is rewindable. Stopping a
+  generated 1:1 opening rolls the session back to empty; the Scene opening
+  stop stays graceful (partial output kept, interruption fact recorded) and
+  Scene butt-ins (Queue) remain available during it.
+- `ChatTemplate` gained `ai_opens` / `opening_prompt` fields that round-trip
+  through `templates.json`; `TEMPLATES_VERSION` stays 1 and files saved before
+  this release (or with malformed values) load defensively with the feature
+  off. Bundled presets keep the feature off and stay read-only.
+- Added template round-trip/defensive-loading tests, engine opening-turn tests
+  (1:1 and Scene, including cancellation rollback), and UI tests for the editor
+  flow, verbatim/generated setup starts, mount-trigger guard, and interruption.
+  Updated the scene-editor layout regression test for the new section.
+- Plan: [meta/plans/2026-12-23_v2.2.0-ai-speaks-first-opening.md](plans/2026-12-23_v2.2.0-ai-speaks-first-opening.md)
+
 ## v2.1.0 — 2026-12-22
 
 Feature release: optional idle auto-continue and a Scene butt-in regression fix.
