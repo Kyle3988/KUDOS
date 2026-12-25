@@ -211,11 +211,15 @@ class ChatScreen(Screen):
         engine: ChatEngine,
         *,
         initial_input: str = "",
+        auto_open: bool = False,
     ):
         super().__init__()
         self.session = session
         self.engine = engine
         self._initial_input = initial_input
+        # Whether this chat should start with an AI-generated opening turn
+        # (templates with "AI speaks first" and an empty opening field).
+        self._auto_open = auto_open
         self._worker: Worker | None = None
         self._generating = False
         self._auto_continue_timer = None
@@ -264,6 +268,8 @@ class ChatScreen(Screen):
             input_widget.load_text(self._initial_input)
         input_widget.focus()
         self._sync_rewind_button()
+        if self._auto_open and not self.session.messages:
+            self._start_opening()
 
     async def on_unmount(self) -> None:
         self._cancel_auto_continue()
@@ -491,6 +497,33 @@ class ChatScreen(Screen):
             await self._add_system_message(f"Unexpected error: {error}")
         finally:
             self._end_turn(schedule_auto_continue=completed)
+
+    @work(exclusive=True)
+    async def run_opening(self) -> None:
+        completed = False
+        try:
+            await self.engine.opening_turn(self._on_event)
+            completed = True
+        except asyncio.CancelledError:
+            await self._handle_interrupt()
+            raise
+        except LLMError as error:
+            await self._add_system_message(f"Error: {error}")
+        except Exception as error:  # pragma: no cover - unexpected engine faults
+            await self._add_system_message(f"Unexpected error: {error}")
+        finally:
+            self._end_turn(schedule_auto_continue=completed)
+
+    def _start_opening(self) -> None:
+        """Begin the AI-speaks-first opening turn of a brand-new chat.
+
+        Runs once on mount for an empty session; the opening message is
+        persisted like any other turn output by ``_end_turn``.
+        """
+        self._cancel_auto_continue()
+        self._set_generating(True)
+        self._set_activity(None, "opening")
+        self._worker = self.run_opening()
 
     async def _on_event(self, event: EngineEvent) -> None:
         if isinstance(event, ReasoningDelta | ContentDelta):

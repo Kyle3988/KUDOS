@@ -541,3 +541,47 @@ async def test_continue_turn_cancellation_rolls_back_partial_output():
     with pytest.raises(asyncio.CancelledError):
         await engine.continue_turn(on_event)
     assert [m.role for m in session.messages] == ["user", "assistant"]
+
+
+async def test_opening_turn_has_no_user_message_and_guides_model():
+    """v2.2.0: the AI-speaks-first opening runs without a user message."""
+    client = FakeClient()
+    client.queue_stream([ContentDelta("Welcome back! What shall we do today?")])
+    session = make_session()
+    engine = ChatEngine(client, session)
+    collector = EventCollector()
+
+    reply = await engine.opening_turn(collector)
+
+    assert reply == "Welcome back! What shall we do today?"
+    # The opening is the first (and only) message; nothing user-side.
+    assert [m.role for m in session.messages] == ["assistant"]
+    assert session.messages[-1].content == "Welcome back! What shall we do today?"
+    assert collector.of_type(TurnDone)[0].reply == "Welcome back! What shall we do today?"
+    system = client.calls[0]["messages"][0]["content"]
+    assert "has just begun" in system
+    assert "Open it yourself" in system
+    # The opening guidance is ephemeral, not persisted into the session prompt.
+    assert "has just begun" not in session.system_prompt
+
+
+async def test_opening_turn_cancellation_rolls_back_to_empty_session():
+    class BlockingClient(FakeClient):
+        async def stream(self, messages, *, tools=None):
+            self.calls.append({"kind": "stream", "messages": list(messages), "tools": tools})
+            yield ContentDelta("partial")
+            await asyncio.sleep(0)
+            yield ContentDelta("never")
+
+    client = BlockingClient()
+    session = make_session()
+    engine = ChatEngine(client, session)
+
+    async def on_event(event):
+        if isinstance(event, ContentDelta):
+            raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await engine.opening_turn(on_event)
+    # A brand-new chat rolls all the way back to empty.
+    assert session.messages == []

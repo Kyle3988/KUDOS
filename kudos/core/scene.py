@@ -126,6 +126,8 @@ PERSONA_INSTRUCTIONS = (
 
 SCENE_CONTINUATION_INSTRUCTION = """The user has gone quiet. Continue the scene on your own initiative: let a moment pass, advance events, and give active personas room to act or speak via trigger_persona as the moment needs. Never speak, think, feel, choose, or act for the user, and do not force the user to respond."""
 
+SCENE_OPENING_INSTRUCTION = """The scene has just begun and the user has not said anything yet. Open it yourself: set the stage, describe the world and what is happening around the user, and bring the cast to life. Create personas with create_persona when the moment calls for a named character, and give them the floor with trigger_persona so they can speak in their own voice. Never speak, think, feel, choose, or act for the user, and end by giving the user the floor."""
+
 INTERRUPTION_INSTRUCTION = """Scene interruptions (the user's forceful stops):
 {facts}
 React to an interruption in-world: the user stepped into the scene and
@@ -290,6 +292,7 @@ class SceneEngine(ChatEngine):
         return self._stop_requested
 
     CONTINUATION_INSTRUCTION = SCENE_CONTINUATION_INSTRUCTION
+    OPENING_INSTRUCTION = SCENE_OPENING_INSTRUCTION
 
     # -- context ---------------------------------------------------------------
 

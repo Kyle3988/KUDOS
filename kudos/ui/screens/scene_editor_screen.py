@@ -13,7 +13,17 @@ from dataclasses import replace
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
-from textual.widgets import Button, Footer, Header, Input, Label, Select, Static, TextArea
+from textual.widgets import (
+    Button,
+    Footer,
+    Header,
+    Input,
+    Label,
+    Select,
+    Static,
+    Switch,
+    TextArea,
+)
 
 from kudos.config import DEFAULT_PROMPT, ScenePersona
 from kudos.core.session import MODE_CHAT, MODE_SCENE
@@ -104,6 +114,25 @@ class SceneEditorScreen(Screen):
         width: 1fr;
         margin-right: 1;
     }
+    #opening-section {
+        width: 100%;
+        height: auto;
+    }
+    #opening-row {
+        width: 100%;
+        height: 3;
+    }
+    #opening-enabled {
+        width: auto;
+        margin-right: 1;
+    }
+    #opening-prompt {
+        width: 100%;
+        height: auto;
+        min-height: 3;
+        max-height: 8;
+        border: round $border;
+    }
     #scene-editor-buttons {
         width: 100%;
         height: 3;
@@ -170,6 +199,14 @@ class SceneEditorScreen(Screen):
                             prompt="Choose a persona to remove",
                         )
                         yield Button("Remove", id="persona-remove-btn")
+                with Vertical(id="opening-section"):
+                    yield Label("AI speaks first")
+                    with Horizontal(id="opening-row"):
+                        yield Switch(id="opening-enabled")
+                    yield TextArea(
+                        id="opening-prompt",
+                        placeholder="Leave empty to let the AI write the opening",
+                    )
             with Horizontal(id="scene-editor-buttons"):
                 yield Button("Save", variant="primary", id="scene-save-btn")
                 yield Button("Back", id="scene-back-btn")
@@ -216,6 +253,13 @@ class SceneEditorScreen(Screen):
         """Personas are only relevant in Scene mode."""
         self.query_one("#persona-section").display = self._mode() == MODE_SCENE
 
+    def _opening_enabled(self) -> bool:
+        return bool(self.query_one("#opening-enabled", Switch).value)
+
+    def _sync_opening_ui(self) -> None:
+        """The opening text is only relevant while the AI speaks first."""
+        self.query_one("#opening-prompt", TextArea).display = self._opening_enabled()
+
     def _sync_persona_remove_button(self) -> None:
         select = self.query_one("#persona-remove-select", Select)
         self.query_one("#persona-remove-btn", Button).disabled = (
@@ -246,6 +290,8 @@ class SceneEditorScreen(Screen):
         self.query_one("#template-name", Input).disabled = not editable
         self.query_one("#scene-mode-select", Select).disabled = not editable
         self.query_one("#scene-editor-prompt", TextArea).read_only = not editable
+        self.query_one("#opening-enabled", Switch).disabled = not editable
+        self.query_one("#opening-prompt", TextArea).read_only = not editable
         self.query_one("#persona-name", Input).disabled = not editable
         self.query_one("#persona-description", Input).disabled = not editable
         self.query_one("#persona-add-btn", Button).disabled = not editable
@@ -269,8 +315,11 @@ class SceneEditorScreen(Screen):
             template.mode if template.mode in (MODE_CHAT, MODE_SCENE) else MODE_CHAT
         )
         self.query_one("#scene-editor-prompt", TextArea).load_text(template.prompt)
+        self.query_one("#opening-enabled", Switch).value = template.ai_opens
+        self.query_one("#opening-prompt", TextArea).load_text(template.opening_prompt)
         self._refresh_cast()
         self._sync_mode_ui()
+        self._sync_opening_ui()
         self._set_editable(not template.builtin)
         if template.builtin:
             status = (
@@ -293,6 +342,8 @@ class SceneEditorScreen(Screen):
         prompt: str,
         personas: list[ScenePersona],
         status: str,
+        ai_opens: bool = False,
+        opening_prompt: str = "",
     ) -> None:
         self._editing_name = None
         self._is_builtin = False
@@ -304,8 +355,11 @@ class SceneEditorScreen(Screen):
             mode if mode in (MODE_CHAT, MODE_SCENE) else MODE_CHAT
         )
         self.query_one("#scene-editor-prompt", TextArea).load_text(prompt)
+        self.query_one("#opening-enabled", Switch).value = ai_opens
+        self.query_one("#opening-prompt", TextArea).load_text(opening_prompt)
         self._refresh_cast()
         self._sync_mode_ui()
+        self._sync_opening_ui()
         self._set_editable(True)
         self.query_one("#template-status", Static).update(status)
 
@@ -328,6 +382,8 @@ class SceneEditorScreen(Screen):
             prompt=self.query_one("#scene-editor-prompt", TextArea).text,
             personas=self._personas,
             status=f"New template (unsaved copy of '{base_name}').",
+            ai_opens=self._opening_enabled(),
+            opening_prompt=self.query_one("#opening-prompt", TextArea).text,
         )
 
     def on_select_changed(self, event: Select.Changed) -> None:
@@ -339,6 +395,10 @@ class SceneEditorScreen(Screen):
             self._sync_mode_ui()
         elif event.select.id == "persona-remove-select":
             self._sync_persona_remove_button()
+
+    def on_switch_changed(self, event: Switch.Changed) -> None:
+        if event.switch.id == "opening-enabled":
+            self._sync_opening_ui()
 
     def action_go_back(self) -> None:
         self.app.pop_screen()
@@ -414,6 +474,8 @@ class SceneEditorScreen(Screen):
             mode=mode,
             prompt=prompt,
             personas=[ScenePersona(p.name, p.description) for p in self._personas],
+            ai_opens=self._opening_enabled(),
+            opening_prompt=self.query_one("#opening-prompt", TextArea).text,
         )
         previous_name = self._editing_name
         try:
